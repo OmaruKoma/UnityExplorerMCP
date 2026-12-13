@@ -42,6 +42,7 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
     <DebugSymbols>false</DebugSymbols>
+    <DebugType>none</DebugType>
     <LangVersion>latest</LangVersion>
     <WarningLevel>8</WarningLevel>
     <RootNamespace>UnityExplorer.MCPBridge</RootNamespace>

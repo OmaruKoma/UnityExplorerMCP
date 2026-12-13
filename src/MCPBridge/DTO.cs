@@ -7,6 +7,8 @@ namespace UnityExplorer.MCPBridge
     public class MCPRequest
     {
         public string Method { get; set; }
+        public string ExpectedBridgeId { get; set; }
+        public int ExpectedPid { get; set; }
         public object Params { get; set; }
     }
     
@@ -130,6 +132,7 @@ namespace UnityExplorer.MCPBridge
         public string Status { get; set; }
         public string UnityVersion { get; set; }
         public string BridgeVersion { get; set; }
+        public string BridgeId { get; set; }
         public string SessionId { get; set; }
         public int Pid { get; set; }
         public int Port { get; set; }
@@ -191,6 +194,7 @@ namespace UnityExplorer.MCPBridge
     
     public class ComponentInfo
     {
+        public string Handle { get; set; }
         public string TypeName { get; set; }
         public int InstanceId { get; set; }
         public bool? Enabled { get; set; }

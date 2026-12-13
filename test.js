@@ -9,7 +9,7 @@
  * Bridge envelope uses PascalCase (Success/Data/Error); helpers accept both.
  */
 
-const axios = require('axios');
+const axios = require('node:module').createRequire(require.resolve('./mcp-server/package.json'))('axios');
 const { spawn } = require('child_process');
 const path = require('path');
 
@@ -537,6 +537,7 @@ async function testListHooks() {
 }
 
 async function testMCPServer() {
+  const { TOOL_NAMES } = await import('./mcp-server/dist/tools.js');
   console.log('\nTesting MCP Server tool registration (spawn stdio)...');
 
   return new Promise((resolve) => {
@@ -556,10 +557,9 @@ async function testMCPServer() {
         if (response.result && response.result.tools) {
           clearTimeout(timer);
           const names = response.result.tools.map(t => t.name);
-          const expected = 24;
           console.log(`✓ MCP Server registered ${names.length} tools`);
           server.kill();
-          resolve(names.length === expected);
+          resolve(names.length === TOOL_NAMES.size && new Set(names).size === names.length && names.every(n => TOOL_NAMES.has(n)));
         }
       } catch (e) { /* partial JSON, wait for more */ }
     });

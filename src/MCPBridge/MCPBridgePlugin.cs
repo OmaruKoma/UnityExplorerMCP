@@ -16,7 +16,7 @@ namespace UnityExplorer.MCPBridge
     // Loader entry. Mirrors UnityExplorer's own MONO/CPP split:
     //  Mono   -> BaseUnityPlugin + Awake() + Logger
     //  IL2CPP -> BasePlugin + Load() + Log (+ ClassInjector for the behaviour)
-    [BepInPlugin("com.sinai.unityexplorer.mcpbridge", "UnityExplorer MCP Bridge", "1.3.1")]
+    [BepInPlugin("com.sinai.unityexplorer.mcpbridge", "UnityExplorer MCP Bridge", "1.5.0")]
     public class MCPBridgePlugin :
 #if MONO
         BaseUnityPlugin
@@ -79,7 +79,13 @@ namespace UnityExplorer.MCPBridge
 
         internal void Awake()
         {
+            BackgroundExecution.Apply(BridgeConfig.RunInBackground);
             _startTime = Time.realtimeSinceStartup;
+        }
+
+        internal void OnDisable()
+        {
+            if (!_initialized) BackgroundExecution.Restore();
         }
 
         internal void Update()
@@ -89,7 +95,8 @@ namespace UnityExplorer.MCPBridge
             if (Time.realtimeSinceStartup - _startTime > 2f)
             {
                 _initialized = true;
-                MCPBridge.Setup();
+                try { MCPBridge.Setup(); }
+                catch { BackgroundExecution.Restore(); throw; }
                 global::UnityEngine.Object.Destroy(this.gameObject);
             }
         }

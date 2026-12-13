@@ -41,6 +41,14 @@ const checks = [
   { name: 'MCPBridge.MelonLoader.dll', path: 'dist\\melonloader\\MCPBridge.MelonLoader.dll', required: true },
   { name: 'MCPBridge.MelonLoader.IL2CPP.dll', path: 'dist\\melonloader-il2cpp\\MCPBridge.MelonLoader.IL2CPP.dll', required: true },
   
+  { name: 'CameraFrames.cs', path: 'src\\MCPBridge\\CameraFrames.cs', required: true },
+  { name: 'WatchJobs.cs', path: 'src\\MCPBridge\\WatchJobs.cs', required: true },
+  { name: 'MCPBridge.Watches.cs', path: 'src\\MCPBridge\\MCPBridge.Watches.cs', required: true },
+  { name: 'BackgroundExecution.cs', path: 'src\\MCPBridge\\BackgroundExecution.cs', required: true },
+  { name: 'RequestQueue.cs', path: 'src\\MCPBridge\\RequestQueue.cs', required: true },
+  { name: 'Skill', path: 'skills\\unity-explorer\\SKILL.md', required: true },
+  { name: 'observation.ts', path: 'mcp-server\\src\\observation.ts', required: true },
+
   // MCP Server files
   { name: 'server.ts', path: 'mcp-server\\src\\server.ts', required: true },
   { name: 'tools.ts', path: 'mcp-server\\src\\tools.ts', required: true },
@@ -110,7 +118,7 @@ if (allPassed) {
   console.log('\n=== Next Steps ===');
   console.log('1. Compile MCP Bridge: .\\build.ps1');
   console.log('2. Copy the matching dist/<backend> DLL + mcs.dll to the game BepInEx/plugins/');
-  console.log('3. Start Unity game with UnityExplorer');
+  console.log('3. Start the game with the matching MCP Bridge');
   console.log('4. Configure your MCP client from opencode-example.json (or Claude/Cursor examples)');
   console.log('5. Start the client and begin with unity_capabilities');
 }

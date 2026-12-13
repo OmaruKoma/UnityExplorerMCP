@@ -25,10 +25,10 @@ namespace UnityExplorer.MCPBridge
         private TcpListener _tcpListener;
         private Thread _listenerThread;
         private bool _isRunning;
-        private readonly Queue<string> _requestQueue = new Queue<string>();
-        private readonly Queue<Action<string>> _responseCallbacks = new Queue<Action<string>>();
-        private readonly object _queueLock = new object();
-        
+        private readonly RequestQueue _requests = new RequestQueue();
+        private static readonly string BridgeId = Guid.NewGuid().ToString("N");
+        private static readonly string SessionSuffix = "-" + BridgeId.Substring(0, 8);
+
         public int Port { get; private set; } = 12345;
 
         // Authoritative bridge-side tool list (mirrored in unity_capabilities).
@@ -44,7 +44,8 @@ namespace UnityExplorer.MCPBridge
             "snapshot_object", "diff_snapshot", "undo_write",
             "start_instance_scan", "get_instance_scan", "search_values",
             "read_array", "decode_byte_array",
-            "dump_material", "render_object", "frame_camera",
+            "dump_material", "render_object", "frame_camera", "restore_camera", "query", "diagnostics",
+            "start_watch", "get_watch", "stop_watch",
             "set_label", "remove_label", "list_labels",
             "start_method_trace", "stop_method_trace", "clear_method_trace",
             "list_method_traces", "get_method_trace", "build_call_graph",
@@ -59,8 +60,8 @@ namespace UnityExplorer.MCPBridge
         {
             get
             {
-                try { return SceneManager.GetActiveScene().name + "#" + _sceneLoadCount; }
-                catch { return "unknown#" + _sceneLoadCount; }
+                try { return SceneManager.GetActiveScene().name + "#" + _sceneLoadCount + SessionSuffix; }
+                catch { return "unknown#" + _sceneLoadCount + SessionSuffix; }
             }
         }
 
@@ -111,10 +112,59 @@ namespace UnityExplorer.MCPBridge
         
         internal void Update()
         {
-            ProcessQueue();
+            if (ScreenshotCapture.HasFrames)
+            {
+                ScreenshotCapture.CleanupCameras(SessionId);
+                if (_requests.Count != 0) ScreenshotCapture.EnforceCameraLocks();
+            }
+            if (_watches.HasActive) _watches.Tick(SessionId, _watchClock.ElapsedMilliseconds);
+            _requests.Drain(ProcessRequest, BridgeConfig.RequestsPerFrame, BridgeConfig.FrameBudgetMs);
             ScanJobs.Tick();
         }
         
+        internal void LateUpdate()
+        {
+            ScreenshotCapture.EnforceCameraLocks();
+        }
+
+        internal void OnEnable()
+        {
+            if (_isRunning) BackgroundExecution.Apply(BridgeConfig.RunInBackground);
+        }
+
+        private bool? _lastFocus;
+
+        private bool? CurrentFocus()
+        {
+            // Some older reference assemblies omit Application.isFocused.
+            try
+            {
+                var property = typeof(Application).GetProperty("isFocused", BindingFlags.Static | BindingFlags.Public);
+                if (property != null) return (bool)property.GetValue(null, null);
+            }
+            catch { }
+            return _lastFocus;
+        }
+
+        internal void OnApplicationFocus(bool focused)
+        {
+            _lastFocus = focused;
+            if (!focused && _isRunning && isActiveAndEnabled)
+                BackgroundExecution.Apply(BridgeConfig.RunInBackground);
+        }
+
+        internal void OnDisable()
+        {
+            ReleaseRuntimeState();
+        }
+
+        private void ReleaseRuntimeState()
+        {
+            _watches.StopAll(_watchClock.ElapsedMilliseconds);
+            BackgroundExecution.Restore();
+            ScreenshotCapture.CleanupCameras(null);
+        }
+
         public void StartServer()
         {
             try
@@ -137,6 +187,7 @@ namespace UnityExplorer.MCPBridge
                     throw new Exception("No free loopback port in range " + startPort
                         + "-" + (startPort + BridgeConfig.PortSpan));
                 
+                BackgroundExecution.Apply(BridgeConfig.RunInBackground);
                 _isRunning = true;
                 _listenerThread = new Thread(ListenLoop);
                 _listenerThread.IsBackground = true;
@@ -147,6 +198,7 @@ namespace UnityExplorer.MCPBridge
             }
             catch (Exception ex)
             {
+                StopServer();
                 Debug.LogError("[MCPBridge] Failed to start: " + ex.Message);
             }
         }
@@ -154,6 +206,7 @@ namespace UnityExplorer.MCPBridge
         public void StopServer()
         {
             _isRunning = false;
+            ReleaseRuntimeState();
             BridgeDiscovery.Unpublish();
             
             try
@@ -209,7 +262,7 @@ namespace UnityExplorer.MCPBridge
                     int colon = line.IndexOf(':');
                     if (colon > 0)
                     {
-                        headers[line.Substring(0, colon).Trim().ToLower()] = line.Substring(colon + 1).Trim();
+                        headers[line.Substring(0, colon).Trim().ToLowerInvariant()] = line.Substring(colon + 1).Trim();
                     }
                 }
                 
@@ -218,6 +271,8 @@ namespace UnityExplorer.MCPBridge
                 if (headers.ContainsKey("content-length"))
                     int.TryParse(headers["content-length"], out contentLength);
                 
+                if (contentLength <= 0 || contentLength > 20 * 1024 * 1024)
+                    throw new InvalidDataException("Invalid bridge body length");
                 byte[] bodyBytes = new byte[contentLength];
                 int totalRead = 0;
                 while (totalRead < contentLength)
@@ -227,25 +282,28 @@ namespace UnityExplorer.MCPBridge
                     totalRead += read;
                 }
                 
-                string requestBody = Encoding.UTF8.GetString(bodyBytes);
-                
-                // Queue request for main thread
-                var doneEvent = new ManualResetEvent(false);
-                string responseBody = "";
-                
-                lock (_queueLock)
+                if (totalRead != contentLength) return;
+                int timeout = BridgeConfig.RequestTimeoutMs;
+                string header;
+                int requested;
+                if (headers.TryGetValue("x-unity-timeout-ms", out header)
+                    && int.TryParse(header, out requested) && requested > 0)
+                    timeout = Math.Min(timeout, requested);
+                var pending = new QueuedRequest(Encoding.UTF8.GetString(bodyBytes), timeout);
+                string code = "QUEUE_FULL";
+                string responseBody = _requests.TryEnqueue(pending) ? pending.Wait(out code) : null;
+                if (code != null)
                 {
-                    _requestQueue.Enqueue(requestBody);
-                    _responseCallbacks.Enqueue(resp =>
+                    responseBody = JsonSerializer.Serialize(new MCPResponse
                     {
-                        responseBody = resp;
-                        doneEvent.Set();
+                        Success = false,
+                        Error = code == "OUTCOME_UNKNOWN"
+                            ? "Execution started. Verify state before retrying."
+                            : "Request was not executed: " + code,
+                        Data = new Dictionary<string, object> { { "code", code }, { "request_id", pending.Id } }
                     });
                 }
-                
-                // Wait for response (with timeout)
-                doneEvent.WaitOne(30000);
-                
+
                 // Send HTTP response
                 byte[] responseBytes = Encoding.UTF8.GetBytes(responseBody);
                 string responseHeader = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + responseBytes.Length + "\r\nConnection: close\r\n\r\n";
@@ -278,55 +336,7 @@ namespace UnityExplorer.MCPBridge
             return sb.ToString();
         }
         
-        private void ProcessQueue()
-        {
-            lock (_queueLock)
-            {
-                while (_requestQueue.Count > 0)
-                {
-                    string requestBody = _requestQueue.Dequeue();
-                    Action<string> callback = _responseCallbacks.Dequeue();
-                    
-                    try
-                    {
-                        var response = ProcessRequest(requestBody);
-                        callback(response);
-                    }
-                    catch (Exception ex)
-                    {
-                        callback(System.Text.Json.JsonSerializer.Serialize(new MCPResponse
-                        {
-                            Success = false,
-                            Error = "Processing error: " + ex.Message
-                        }));
-                    }
-                }
-            }
-        }
-        
-        /// <summary>
-        /// Target method name for invoke_* so the permission layer can tell a
-        /// GetFloat from a Destroy. Null for every other bridge method.
-        /// </summary>
-        private static string ReadInvokedMethodName(MCPRequest request)
-        {
-            try
-            {
-                if (request == null || request.Params == null) return null;
-                string method = (request.Method ?? "").ToLowerInvariant();
-                if (method != "invoke_method" && method != "invoke_static") return null;
-                if (request.Params is JsonElement j)
-                {
-                    JsonElement value;
-                    if (j.TryGetProperty("method", out value) || j.TryGetProperty("Method", out value))
-                        return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-                }
-                return null;
-            }
-            catch { return null; }
-        }
-
-        private string ProcessRequest(string requestBody)
+        private string ProcessRequest(string requestBody, string requestId)
         {
             try
             {
@@ -336,9 +346,14 @@ namespace UnityExplorer.MCPBridge
                     return System.Text.Json.JsonSerializer.Serialize(new MCPResponse { Success = false, Error = "Invalid request" });
                 }
                 
-                string method = request.Method != null ? request.Method.ToLower() : "";
+                if ((!string.IsNullOrEmpty(request.ExpectedBridgeId) && request.ExpectedBridgeId != BridgeId)
+                    || (request.ExpectedPid != 0 && request.ExpectedPid != SafePid()))
+                    return JsonSerializer.Serialize(ToolError("TARGET_CHANGED",
+                        "Selected game changed. List and select the bridge again."));
 
-                string denied = BridgePermissions.Capability(method, ReadInvokedMethodName(request));
+                string method = request.Method != null ? request.Method.ToLowerInvariant() : "";
+
+                string denied = BridgePermissions.Capability(method, request);
                 if (denied != null)
                 {
                     return System.Text.Json.JsonSerializer.Serialize(new MCPResponse
@@ -349,8 +364,14 @@ namespace UnityExplorer.MCPBridge
                     });
                 }
 
+                if (request.Params is JsonElement parameters && parameters.ValueKind == JsonValueKind.Object)
+                {
+                    MCPResponse invalid = ValidateHandleSession(request);
+                    if (invalid != null) return JsonSerializer.Serialize(invalid);
+                }
+
                 MCPResponse response;
-                bool mutating = BridgePermissions.IsMutating(method, ReadInvokedMethodName(request));
+                bool mutating = BridgePermissions.IsMutating(method, request);
                 long startedTicks = mutating ? DateTime.UtcNow.Ticks : 0;
                 
                 switch (method)
@@ -388,6 +409,12 @@ namespace UnityExplorer.MCPBridge
                     case "decode_byte_array": response = HandleDecodeByteArray(request); break;
                     case "dump_material": response = HandleDumpMaterial(request); break;
                     case "render_object": response = HandleRenderObject(request); break;
+                    case "query": response = HandleFindGameObjects(request); break;
+                    case "start_watch": response = HandleStartWatch(request); break;
+                    case "get_watch": response = HandleGetWatch(request, false); break;
+                    case "stop_watch": response = HandleGetWatch(request, true); break;
+                    case "diagnostics": response = HandleDiagnostics(); break;
+                    case "restore_camera":
                     case "frame_camera": response = HandleFrameCamera(request); break;
                     case "set_label": response = HandleSetLabel(request); break;
                     case "remove_label": response = HandleRemoveLabel(request); break;
@@ -408,7 +435,7 @@ namespace UnityExplorer.MCPBridge
                     long elapsed = (DateTime.UtcNow.Ticks - startedTicks) / TimeSpan.TicksPerMillisecond;
                     AuditLog.Record(method, AuditLog.DescribeRequest(request, method),
                         response != null && response.Success, elapsed,
-                        response != null && response.Success ? "ok" : (response != null ? response.Error : "failed"));
+                        response != null && response.Success ? "ok" : (response != null ? response.Error : "failed"), requestId);
                 }
                 
                 return System.Text.Json.JsonSerializer.Serialize(response);
@@ -426,6 +453,27 @@ namespace UnityExplorer.MCPBridge
             return "Stale handle " + instanceId + ": object destroyed or scene changed (session " + SessionId + "). Re-run find_gameobjects or resolve_path with the Hierarchy path instead of guessing IDs.";
         }
 
+        private MCPResponse HandleDiagnostics()
+        {
+            return new MCPResponse { Success = true, Data = new Dictionary<string, object>
+            {
+                { "pid", SafePid() }, { "port", Port }, { "backend", BridgeConfig.Backend },
+                { "session_id", SessionId }, { "bridge_id", BridgeId },
+                { "queue_depth", _requests.Count }, { "queue_capacity", RequestQueue.Capacity },
+                { "frame_budget_ms", BridgeConfig.FrameBudgetMs },
+                { "requests_per_frame", BridgeConfig.RequestsPerFrame },
+                { "request_timeout_ms", BridgeConfig.RequestTimeoutMs },
+                { "undo_depth", UndoStore.Count }, { "framed_cameras", ScreenshotCapture.FrameCount },
+                { "active_watch_ids", _watches.ActiveIds() },
+                { "is_focused", CurrentFocus() },
+                { "run_in_background", Application.runInBackground },
+                { "background_requested", BridgeConfig.RunInBackground },
+                { "background_changed", BackgroundExecution.Changed },
+                { "locked_camera_handles", ScreenshotCapture.LockedHandles() },
+                { "permissions", BridgeConfig.Permissions() }
+            } };
+        }
+
         private MCPResponse HandlePing(MCPRequest request)
         {
             return new MCPResponse
@@ -435,7 +483,8 @@ namespace UnityExplorer.MCPBridge
                 {
                     Status = "ok",
                     UnityVersion = Application.unityVersion,
-                    BridgeVersion = "1.3.1",
+                    BridgeVersion = "1.5.0",
+                    BridgeId = BridgeId,
                     SessionId = SessionId,
                     Pid = SafePid(),
                     Port = Port,
@@ -501,6 +550,8 @@ namespace UnityExplorer.MCPBridge
                     includeInactive = inactiveProp.GetBoolean();
             }
             
+            string pathFilter = ExtractString(request, "path_contains");
+            string component = ExtractString(request, "component_type");
             var results = new List<GameObjectInfo>();
             var allObjects = Resources.FindObjectsOfTypeAll<GameObject>();
 
@@ -524,6 +575,21 @@ namespace UnityExplorer.MCPBridge
                     if (!string.IsNullOrEmpty(contains) && obj.name.IndexOf(contains, StringComparison.OrdinalIgnoreCase) < 0) continue;
 
                     if (!includeInactive && !obj.activeInHierarchy) continue;
+                    string path = GetGameObjectPath(obj);
+                    if (!string.IsNullOrEmpty(pathFilter) &&
+                        path.IndexOf(pathFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    if (!string.IsNullOrEmpty(component))
+                    {
+                        bool found = false;
+                        foreach (Component c in obj.GetComponents<Component>())
+                        {
+                            if (c == null) continue;
+                            Type type = ConcreteType(c);
+                            if (type != null && (type.Name == component || type.FullName == component))
+                            { found = true; break; }
+                        }
+                        if (!found) continue;
+                    }
 
                     int id = obj.GetInstanceID();
                     results.Add(new GameObjectInfo
@@ -533,7 +599,7 @@ namespace UnityExplorer.MCPBridge
                         Handle = Handle.Format(id),
                         Scene = obj.scene.name,
                         Active = obj.activeInHierarchy,
-                        Path = GetGameObjectPath(obj),
+                        Path = path,
                         Tag = obj.tag,
                         Layer = obj.layer
                     });
@@ -619,7 +685,7 @@ namespace UnityExplorer.MCPBridge
                 if (comp == null) continue;
                 bool? enabled = null;
                 if (comp is Behaviour) enabled = ((Behaviour)comp).enabled;
-components.Add(new ComponentInfo
+                components.Add(new ComponentInfo
                 {
 #if CPP
                     TypeName = GetIl2CppTypeName(comp),
@@ -627,6 +693,7 @@ components.Add(new ComponentInfo
                     TypeName = comp.GetType().FullName,
 #endif
                     InstanceId = comp.GetInstanceID(),
+                    Handle = Handle.Format(comp.GetInstanceID()),
                     Enabled = enabled
                 });
             }
@@ -760,6 +827,11 @@ components.Add(new ComponentInfo
             catch { return "N/A"; }
         }
 #endif
+        // A watch often reads the same object repeatedly. Avoid re-enumerating
+        // every component each time, without extending a Unity object's lifetime.
+        private WeakReference _lastRead;
+        private string _lastReadSession;
+
         private MCPResponse HandleGetField(MCPRequest request)
         {
             MCPResponse stale = ValidateReadHandle(request);
@@ -767,10 +839,16 @@ components.Add(new ComponentInfo
             int instanceId = ExtractInstanceId(request);
             string fieldName = ExtractString(request, "field") ?? ExtractString(request, "Field");
             
-            var obj = FindObjectById(instanceId);
-            if (obj == null)
-                return new MCPResponse { Success = false, Error = StaleHandleError(instanceId) };
-            
+            var obj = _lastRead != null && _lastReadSession == SessionId
+                ? _lastRead.Target as UnityEngine.Object : null;
+            if (obj == null || obj.GetInstanceID() != instanceId)
+            {
+                obj = FindObjectById(instanceId);
+                if (obj == null) return ToolError("OBJECT_NOT_FOUND", StaleHandleError(instanceId));
+                _lastRead = new WeakReference(obj);
+                _lastReadSession = SessionId;
+            }
+
             var type = ConcreteType(obj);
             // Il2CppInterop exposes native private fields as properties, so a
             // missing field falls through to member resolution instead.
@@ -911,28 +989,28 @@ components.Add(new ComponentInfo
             {
                 if (field != null)
                 {
-                    object oldValue = null;
+                    object oldValue = Missing.Value;
                     try { oldValue = field.GetValue(field.IsStatic ? null : obj); } catch { }
                     object value = ConvertValue(valueObj, field.FieldType);
                     field.SetValue(field.IsStatic ? null : obj, value);
-                    RecordUndo(field.IsStatic ? "static_field" : "field",
+                    bool fieldUndo = RecordUndo(field.IsStatic ? "static_field" : "field",
                         field.IsStatic ? 0 : instanceId,
                         (field.DeclaringType ?? type).FullName, field.Name, field.FieldType, oldValue);
-                    return new MCPResponse { Success = true, Data = new { FieldName = field.Name, NewValue = value != null ? value.ToString() : "null" } };
+                    return new MCPResponse { Success = true, Data = new { undo_recorded = fieldUndo, FieldName = field.Name, NewValue = value != null ? value.ToString() : "null" } };
                 }
 
                 if (!prop.CanWrite)
                     return new MCPResponse { Success = false, Error = "Property not writable: " + prop.Name };
                 MethodInfo setter = prop.GetSetMethod(true);
                 bool propIsStatic = setter != null && setter.IsStatic;
-                object propOldValue = null;
+                object propOldValue = Missing.Value;
                 try { propOldValue = prop.GetValue(propIsStatic ? null : obj, null); } catch { }
                 object propValue = ConvertValue(valueObj, prop.PropertyType);
                 prop.SetValue(propIsStatic ? null : obj, propValue, null);
-                RecordUndo(propIsStatic ? "static_property" : "property",
+                bool undoRecorded = RecordUndo(propIsStatic ? "static_property" : "property",
                     propIsStatic ? 0 : instanceId,
                     (prop.DeclaringType ?? type).FullName, prop.Name, prop.PropertyType, propOldValue);
-                return new MCPResponse { Success = true, Data = new { FieldName = prop.Name, NewValue = propValue != null ? propValue.ToString() : "null" } };
+                return new MCPResponse { Success = true, Data = new { undo_recorded = undoRecorded, FieldName = prop.Name, NewValue = propValue != null ? propValue.ToString() : "null" } };
             }
             catch (Exception ex) { return new MCPResponse { Success = false, Error = ex.Message }; }
         }
@@ -1074,14 +1152,14 @@ components.Add(new ComponentInfo
             try
             {
                 bool isStatic = prop.GetAccessors(true)[0].IsStatic;
-                object oldValue = null;
+                object oldValue = Missing.Value;
                 try { oldValue = prop.GetValue(isStatic ? null : obj, null); } catch { }
                 object value = ConvertValue(valueObj, prop.PropertyType);
                 prop.SetValue(isStatic ? null : obj, value, null);
-                RecordUndo(isStatic ? "static_property" : "property",
+                bool undoRecorded = RecordUndo(isStatic ? "static_property" : "property",
                     isStatic ? 0 : instanceId,
                     (prop.DeclaringType ?? type).FullName, prop.Name, prop.PropertyType, oldValue);
-                return new MCPResponse { Success = true, Data = new { PropertyName = prop.Name, NewValue = value != null ? value.ToString() : "null" } };
+                return new MCPResponse { Success = true, Data = new { undo_recorded = undoRecorded, PropertyName = prop.Name, NewValue = value != null ? value.ToString() : "null" } };
             }
             catch (Exception ex) { return new MCPResponse { Success = false, Error = ex.Message }; }
         }
@@ -1453,9 +1531,10 @@ components.Add(new ComponentInfo
                     { "backend", BridgeConfig.Backend },
                     { "loader", BridgeConfig.LoaderName },
                     { "bepinex_version", bepinExVersion ?? "unknown" },
-                    { "bridge_version", "1.3.1" },
+                    { "bridge_version", "1.5.0" },
                     { "unity_version", Application.unityVersion },
                     { "session_id", SessionId },
+                    { "bridge_id", BridgeId },
                     { "pid", SafePid() },
                     { "port", Port },
                     { "permissions", BridgeConfig.Permissions() },
@@ -1469,16 +1548,26 @@ components.Add(new ComponentInfo
                             { "labels", true },
                             { "method_trace", MethodTracer.Available },
                             { "screenshot", true },
+                            { "async_watch", true },
+                            { "camera_lock", true },
                             { "batch", true }
                         }
                     },
                     { "enabled_tools", new List<string>(EnabledTools) },
                     { "limits", new Dictionary<string, object>
                         {
+                            { "max_active_watches", WatchJobs.MaxActive },
+                            { "max_stored_watches", WatchJobs.MaxStored },
+                            { "max_watch_changes", WatchJobs.MaxChanges },
+                            { "max_watch_page", WatchJobs.MaxPage },
+                            { "max_watch_timeout_ms", WatchJobs.MaxTimeout },
                             { "array_limit", BridgeConfig.ArrayLimit },
                             { "string_limit", BridgeConfig.StringLimit },
                             { "byte_limit", BridgeConfig.ByteLimit },
-                            { "request_timeout_ms", BridgeConfig.RequestTimeoutMs }
+                            { "request_timeout_ms", BridgeConfig.RequestTimeoutMs },
+                            { "requests_per_frame", BridgeConfig.RequestsPerFrame },
+                            { "frame_budget_ms", BridgeConfig.FrameBudgetMs },
+                            { "queue_capacity", RequestQueue.Capacity }
                         }
                     },
                     { "marshalling", new Dictionary<string, object>
@@ -1664,13 +1753,13 @@ components.Add(new ComponentInfo
                 {
                     if (field.IsLiteral && !field.IsInitOnly)
                         return new MCPResponse { Success = false, Error = "Field is const and cannot be written: " + field.Name };
-                    object oldValue = null;
+                    object oldValue = Missing.Value;
                     try { oldValue = field.GetValue(null); } catch { }
                     object converted = hasEl
                         ? ValueSerializer.ConvertJsonElement(rawEl, field.FieldType)
                         : ConvertValue(rawValue, field.FieldType);
                     field.SetValue(null, converted);
-                    RecordUndo("static_field", 0, (field.DeclaringType ?? type).FullName,
+                    bool fieldUndo = RecordUndo("static_field", 0, (field.DeclaringType ?? type).FullName,
                         field.Name, field.FieldType, oldValue);
                     return new MCPResponse
                     {
@@ -1679,19 +1768,20 @@ components.Add(new ComponentInfo
                         {
                             { "type", type.FullName },
                             { "member", field.Name },
+                            { "undo_recorded", fieldUndo },
                             { "newValue", ValueSerializer.Serialize(converted, "hex") }
                         }
                     };
                 }
                 if (!prop.CanWrite)
                     return new MCPResponse { Success = false, Error = "Property not writable: " + prop.Name };
-                object oldPropValue = null;
+                object oldPropValue = Missing.Value;
                 try { oldPropValue = prop.GetValue(null, null); } catch { }
                 object pconverted = hasEl
                     ? ValueSerializer.ConvertJsonElement(rawEl, prop.PropertyType)
                     : ConvertValue(rawValue, prop.PropertyType);
                 prop.SetValue(null, pconverted, null);
-                RecordUndo("static_property", 0, (prop.DeclaringType ?? type).FullName,
+                bool undoRecorded = RecordUndo("static_property", 0, (prop.DeclaringType ?? type).FullName,
                     prop.Name, prop.PropertyType, oldPropValue);
                 return new MCPResponse
                 {
@@ -1700,6 +1790,7 @@ components.Add(new ComponentInfo
                     {
                         { "type", type.FullName },
                         { "member", prop.Name },
+                        { "undo_recorded", undoRecorded },
                         { "newValue", ValueSerializer.Serialize(pconverted, "hex") }
                     }
                 };
@@ -1902,7 +1993,13 @@ components.Add(new ComponentInfo
         private MCPResponse ValidateHandleSession(MCPRequest request)
         {
             string handleText = ExtractHandleText(request);
-            if (string.IsNullOrEmpty(handleText)) return null;
+            if (handleText == null) return null;
+            string session;
+            int parsed;
+            if (!Handle.TryParse(handleText, out session, out parsed) || parsed == 0)
+                return InvalidParams("Invalid object handle.");
+            if (ExtractInstanceId(request) != parsed)
+                return InvalidParams("Conflicting instance_id and handle.");
             StaleHandleError stale = Handle.Validate(handleText);
             if (stale == null) return null;
             return new MCPResponse { Success = false, Error = stale.Message, Data = stale.ToData() };

@@ -32,19 +32,18 @@ namespace UnityExplorer.MCPBridge
             }
         }
 
-        public static List<UndoEntry> Take(int steps)
+        public static UndoEntry Peek()
         {
-            var taken = new List<UndoEntry>();
+            lock (Lock) return Entries.Count == 0 ? null : Entries[Entries.Count - 1];
+        }
+
+        public static void Commit(UndoEntry entry)
+        {
             lock (Lock)
             {
-                while (taken.Count < steps && Entries.Count > 0)
-                {
-                    int last = Entries.Count - 1;
-                    taken.Add(Entries[last]);
-                    Entries.RemoveAt(last);
-                }
+                if (Entries.Count > 0 && Entries[Entries.Count - 1] == entry)
+                    Entries.RemoveAt(Entries.Count - 1);
             }
-            return taken;
         }
 
         public static int Count

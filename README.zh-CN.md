@@ -5,7 +5,7 @@
 
 [![Release](https://img.shields.io/github/v/release/OmaruKoma/UnityExplorerMCP?color=2ea043&label=release)](https://github.com/OmaruKoma/UnityExplorerMCP/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3da639.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A518-339933?logo=nodedotjs&logoColor=white)](#环境要求)
+[![Node](https://img.shields.io/badge/node-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](#环境要求)
 [![Runtimes](https://img.shields.io/badge/runtime-IL2CPP%20%7C%20Mono-8250df)](#支持的-runtime)
 [![MCP](https://img.shields.io/badge/MCP-stdio-6f42c1)](https://modelcontextprotocol.io)
 
@@ -19,6 +19,7 @@
 ## 目录
 
 - [为什么需要 Runtime MCP](#为什么需要-runtime-mcp)
+- [1.5.0 与 Agent Skill](#150-与-agent-skill)
 - [快速开始](#快速开始)
 - [1.3 新增](#13-新增)
 - [功能](#功能)
@@ -53,14 +54,21 @@
 引擎（`mcs.dll`）用于执行 C#。开发与真机测试以维护中的
 [yukieiji/UnityExplorer](https://github.com/yukieiji/UnityExplorer) 分支为准。
 
+## 1.5.0 与 Agent Skill
+
+请同时更新桥和 Server。[v1.5.0 发布页](https://github.com/OmaruKoma/UnityExplorerMCP/releases/tag/v1.5.0) 提供五种桥，Server 包内附带可选 Skill。使用 Codex 时，将 [unity-explorer](skills/unity-explorer/SKILL.md) 所在的完整文件夹复制到目标工作区的 `.agents/skills/` 下，开启新会话即可使用 `$unity-explorer`。Skill 只提供工作流指导，MCP 连接仍需单独配置。
+
+- 启动异步观察后，可继续调用其他工具，再用 `unity_get_watch` 读取变化。默认开启游戏后台运行，如需保留游戏原设置，在桥的配置文件中写入 `run_in_background=false`。
+- 多游戏环境会按实时 PID 和桥实例核对目标。切换游戏后重新选择并获取句柄。HTTP 的选择在一个 Server 进程内共享，并发调试不同游戏时请分别启动 Server。
+- `read-only` 和 `unity_batch` 均拒绝通用方法调用，包括名字以 Get 开头的方法。旧的 `MCP_ALLOW_INVOKE_READONLY` 开关已停用。可用 `unity_dump_material` 读取材质。属性 getter 仍可能执行游戏逻辑。
+- 调整相机、恢复相机和截图落盘都需要写权限。只有返回 `undo_recorded: true` 的写入才进入撤销栈。撤销遇错即停，保留失败项，`applied` 只统计成功项。
+
 ## 快速开始
 
-1. **把桥放进游戏** —— 将对应 loader 的压缩包解到 `<GAME_ROOT>/BepInEx/plugins/`
-   （DLL 与 `mcs.dll` 必须放在一起）。
-2. **启动游戏** —— `BepInEx/LogOutput.log` 出现 `[MCPBridge] Started on port 12345`。
-3. **把 Server 加进 MCP 客户端** —— `command` 指向
-   `node <REPO_PATH>/mcp-server/dist/server.js`（无需写 URL，桥会被自动发现）。
-4. **确认链路** —— 调用 `unity_capabilities`，它会返回实时后端、pid、会话、权限与限额。
+1. 将对应版本的桥和 `mcs.dll` 一起解压到游戏的 `BepInEx/plugins/` 目录。使用 MelonLoader 时解压到 `Mods/`。
+2. 启动游戏，在 `BepInEx/LogOutput.log` 或 `MelonLoader/Latest.log` 中确认桥已加载。
+3. 解压 Server 包，使用 Node.js 20 或更高版本在解压目录执行 `npm ci --omit=dev`。
+4. 在 MCP 客户端中将命令设为 `node`，参数填写 `dist/server.js` 的绝对路径。重启客户端后调用 `unity_capabilities` 确认版本、PID 和权限。
 
 预编译包见 [Releases](https://github.com/OmaruKoma/UnityExplorerMCP/releases)；没有匹配版本时
 走下面的源码构建（方案 B）。
@@ -145,7 +153,7 @@ unity_tail_log              { "lines": 50 }                      → 看接下�
 ```
 
 - 桥把所有 Unity API 调用都排在**游戏主线程**执行；帧空闲前请求排队，切场景会阻塞，
-  加载期请求可能超时——等游戏空闲后重试。
+  加载期请求可能超时，写操作应先核实执行结果。
 - Tool 层代码与后端无关。IL2CPP 专有路径（`il2cpp_*`、原生封送）在 `#if CPP` 内；
   Mono 构建（net35，没有 `System.Text.Json`）自带最小兼容 JSON 层，调用方写法一致。
 - 监听仅限 loopback，每个 HTTP 连接处理一条 JSON 请求。优先用 `12345`，被占用时向后找空闲端口，
@@ -180,7 +188,7 @@ unity_tail_log              { "lines": 50 }                      → 看接下�
 ## 环境要求
 
 - 装好 **BepInEx 5/6** 或 **MelonLoader 0.6+**（IL2CPP 或 Mono）的 Unity 游戏
-- **Node.js 18+** —— MCP Server
+- **Node.js 20+** —— MCP Server
 - **.NET SDK** —— 仅在自行编译 C# 桥时需要
 
 运行时**不需要** UnityExplorer 本体。
@@ -193,11 +201,11 @@ unity_tail_log              { "lines": 50 }                      → 看接下�
 
    | 资源 | 适用 |
    |---|---|
-   | `UnityExplorerMCP-1.3.1-IL2CPP.zip` | BepInEx 6 + IL2CPP 游戏 |
-   | `UnityExplorerMCP-1.3.1-Mono-BepInEx6.zip` | BepInEx 6 + Mono（Unity Mono）游戏 |
-   | `UnityExplorerMCP-1.3.1-Mono-BepInEx5.zip` | BepInEx 5 + Mono 游戏 |
-   | `UnityExplorerMCP-1.3.1-MelonLoader-IL2CPP.zip` | MelonLoader + IL2CPP 游戏 |
-   | `UnityExplorerMCP-1.3.1-MelonLoader-Mono.zip` | MelonLoader + Mono 游戏 |
+   | `UnityExplorerMCP-1.5.0-IL2CPP.zip` | BepInEx 6 + IL2CPP 游戏 |
+   | `UnityExplorerMCP-1.5.0-Mono-BepInEx6.zip` | BepInEx 6 + Mono（Unity Mono）游戏 |
+   | `UnityExplorerMCP-1.5.0-Mono-BepInEx5.zip` | BepInEx 5 + Mono 游戏 |
+   | `UnityExplorerMCP-1.5.0-MelonLoader-IL2CPP.zip` | MelonLoader + IL2CPP 游戏 |
+   | `UnityExplorerMCP-1.5.0-MelonLoader-Mono.zip` | MelonLoader + Mono 游戏 |
 
 2. 解压到对应加载器的目录：BepInEx 用 `<GAME_ROOT>/BepInEx/plugins/`，MelonLoader 用
    `<GAME_ROOT>/Mods/`。压缩包内是桥 DLL 与 `mcs.dll`（`unity_execute_csharp` 必需），
@@ -210,11 +218,11 @@ unity_tail_log              { "lines": 50 }                      → 看接下�
    [UnityExplorer MCP Bridge] MCP Bridge started on port 12345  # MelonLoader
    ```
 
-4. 用 `unity-explorer-mcp-server-1.3.1.zip` 部署 Server：
+4. 用 `unity-explorer-mcp-server-1.5.0.zip` 部署 Server：
 
    ```bash
-   unzip unity-explorer-mcp-server-1.3.1.zip
-   cd unity-explorer-mcp-server-1.3.1
+   unzip unity-explorer-mcp-server-1.5.0.zip
+   cd unity-explorer-mcp-server-1.5.0
    npm ci --omit=dev
    node dist/server.js        # 以 stdio 提供 MCP 服务
    ```
@@ -298,7 +306,7 @@ cd UnityExplorerMCP
 
 ## 工具列表
 
-共 49 个工具。每次会话先调 `unity_capabilities`——它会说明当前附着游戏的后端、会话、pid、
+共 57 个工具。每次会话先调 `unity_capabilities`——它会说明当前附着游戏的后端、会话、pid、
 权限、特性、限额与封送能力。
 
 **会话与发现**
@@ -307,6 +315,14 @@ cd UnityExplorerMCP
 |---|---|
 | `unity_capabilities` | 后端、会话、pid、权限、特性、限额、封送能力 |
 | `unity_ping` / `unity_scene_info` | 连通性、当前场景、会话 |
+| `unity_diagnostics` | 实时目标、焦点、后台运行、活动观察、权限、队列、每帧预算、撤销和相机状态 |
+| `unity_query` | 按对象名、路径片段和组件类型组合筛选 GameObject |
+| `unity_start_watch` | 在游戏内启动单个标量成员的采样，立即返回 `watch_id` 和初值 |
+| `unity_get_watch` | 分页读取状态、采样次数和变化记录，读取后仍保留 |
+| `unity_stop_watch` | 最后采样一次并停止，可重复调用 |
+| `unity_watch` | 限时采样一个标量成员，记录初值、变化时间和前后值 |
+| `unity_wait_for` | 等待指定活动场景、激活的对象或成员值 |
+| `unity_restore_camera` | 用返回的 camera_handle 作为 handle，恢复首次取景前的相机状态 |
 | `unity_list_bridges` / `unity_select_bridge` | 发现运行中的游戏并选择目标 |
 | `unity_list_assemblies` | 已加载程序集（`filter`、分页） |
 
@@ -366,9 +382,14 @@ cd UnityExplorerMCP
 了哪条路（`screen_capture` / `camera_render`）。相机路径不含 Screen Space Overlay UI。
 只有两条路都是单色时才会返回 `flat_color`。
 
-`unity_frame_camera` 按目标包围盒与相机 FOV 算距离后直接写 transform。写入前会先暂停相机上的
-Cinemachine 类驱动，否则它们每帧在 `LateUpdate` 里把 transform 改回去，取景一帧就丢。
-`restore=true` 会还原相机并重新启用这些驱动。
+从 1.4.1 起，`unity_frame_camera` 默认锁定相机的世界坐标、旋转、视野和裁剪面，支持正交相机尺寸。
+目标或相机父物体移动时，镜头留在取景位置。需要重新构图时，再次调用取景工具。
+传入 `lock_camera: false` 可关闭持续锁定，保留原来的单次取景和 Cinemachine 暂停行为。
+`unity_capabilities` 中的 `features.camera_lock` 表示桥支持该选项。`unity_diagnostics` 返回 `locked_camera_handles`。
+
+两种模式都需要恢复。把结果里的 `camera_handle` 作为 `handle` 传给 `unity_restore_camera`，
+或用同一相机调用 `unity_frame_camera` 并传入 `restore: true`。恢复会回到首次取景前的状态，并重新启用桥暂停的驱动。
+切换场景或停用桥也会清理锁定。断开客户端连接不会自动恢复镜头。
 
 `unity_render_object` 用一次性相机按对象包围盒取景并渲染到 RenderTexture，所以结果不取决于
 游戏最后合成的那一帧（`capture_screenshot` 拿的正是那一帧，暂停时必然是灰的）。未激活对象
@@ -420,19 +441,46 @@ unity_capabilities → search_members → find_objects_of_type → inspect
 unity_snapshot_object { handle }        → snap-1
 unity_set_field { handle, field, value }
 unity_diff_snapshot { snapshot: "snap-1", rebase: true }
-unity_undo_write { steps: 1 }           # 差异不对就回滚
+unity_undo_write { steps: 1 }           # 仅在 undo_recorded 且仍是最近写入时回滚
 ```
 
-**一轮代替六次**
+**串联两次读取**
 
 ```text
 unity_batch { calls: [
-  { tool: "unity_scene_info" },
-  { tool: "unity_find_objects_of_type", arguments: { type: "Game.ShopController" } },
-  { tool: "unity_inspect", arguments: { handle: "Shop#1:-33814" } },
-  { tool: "unity_get_field", arguments: { handle: "Shop#1:-33814", field: "_isReady" } }
+  { tool: "unity_query", arguments: { path_contains: "Canvas/Shop", name_contains: "Buy", limit: 5 } },
+  { tool: "unity_get_components", handle_from: 0 }
 ] }
 ```
+
+`handle_from` 从 0 开始，只接受之前成功返回的唯一句柄。多个候选时需先选定目标。批量读取按顺序执行，可能跨帧。
+
+**异步观察与后台运行**
+
+在 `unity_capabilities` 确认 `features.async_watch`。需要在观察期间调用其他工具时，先取当前组件句柄，再按顺序调用。
+
+```text
+unity_start_watch { handle, member: "_isReady", interval_ms: 250, timeout_ms: 60000 }
+# 记下返回的 watch_id，触发待观察事件，至少等一个采样间隔。
+unity_get_watch { watch_id, cursor: 0, limit: 8 }
+unity_stop_watch { watch_id }
+```
+
+优先观察字段。属性 getter 可能执行游戏逻辑。采样在 Unity 主线程进行，间隔 100–5000 ms，时限 1000–300000 ms 且须大于间隔。字符串上限 1024 个字符。帧间短暂变化可能漏采。用上次的 `next_cursor` 继续读取，每页最多 8 条。即使 `done=true`，只要 `next_cursor < total` 就还有记录。
+
+每个游戏最多同时观察 8 项，最多保留 16 项任务，空间不足时淘汰最早启动的已结束任务。断开客户端不会停止观察。超时、满 100 次变化、切换会话或读取失败都会自动结束。检查 `status` 和 `error`，清理时只停止自己启动的任务。
+
+桥默认打开 Unity 后台运行。切走窗口后游戏可能继续推进并占用 CPU/GPU。要保留游戏原设置，写入 `run_in_background=false` 并重启游戏。桥停用时会恢复它改过的设置。用 `unity_diagnostics` 查看 `is_focused`、`run_in_background`、`background_requested`、`background_changed` 和 `active_watch_ids`。游戏自己的暂停逻辑仍可能生效。若失焦后请求超时，先切回游戏确认状态。
+
+**阻塞式观察与等待**
+
+```text
+unity_wait_for { scene: "Shop", timeout_ms: 10000 }
+unity_watch { handle, member: "_isReady", interval_ms: 500, timeout_ms: 5000 }
+unity_wait_for { handle, member: "_isReady", equals: true }
+```
+
+采样由 Server 调度，间隔 250–5000 ms，时限 250–30000 ms，最多记录 50 次变化。两次采样之间的变化可能漏掉。等待对象可单独传 `name_contains`。
 
 **哪对象显示这段文本？**
 
@@ -451,7 +499,7 @@ unity_decode_byte_array { handle, member: "packet", format: "msgpack" }
 | 变量 | 默认值 | 作用域 |
 |---|---|---|
 | `UNITY_BRIDGE_URL` | — | 固定某个桥地址；不设时走发现/端口扫描 |
-| `UNITY_BRIDGE_PID` | — | 优先选择该 pid 的桥 |
+| `UNITY_BRIDGE_PID` | — | 只连接实时 PID 匹配的桥 |
 | `UNITY_BRIDGE_TIMEOUT` | `120000` | Server → 桥请求超时（毫秒） |
 | `UNITY_MCP_MAX_BYTES` | `1500000` | 工具结果文本硬上限 |
 | `UNITY_RESULT_BUDGET` | `120000` | 模型侧结果预算，超出则裁剪最大数组 |
@@ -461,8 +509,12 @@ unity_decode_byte_array { handle, member: "packet", format: "msgpack" }
 | `UNITY_GAME_ROOT` | — | `unity_tail_log` 自动定位游戏根目录 |
 | `UNITY_MCP_TRANSPORT` | `stdio` | `stdio` 或 `http` |
 | `UNITY_MCP_HTTP_PORT` | `8765` | Streamable HTTP 端口 |
+| `MCP_RUN_IN_BACKGROUND` | `true` | 游戏失焦后继续运行。设为 `0` 或在配置文件写 `run_in_background=false` 可保留游戏原设置 |
 | `MCP_BRIDGE_PORT` | `12345` | 首选桥端口；被占用时向后找 |
 | `MCP_BRIDGE_PORT_SPAN` | `20` | 端口回退范围 |
+| `MCP_REQUEST_TIMEOUT_MS` | `30000` | 桥等待响应的上限，客户端可缩短 |
+| `MCP_REQUESTS_PER_FRAME` | `4` | 每帧最多处理的请求数 |
+| `MCP_FRAME_BUDGET_MS` | `4` | 每帧请求预算，无法中断已开始的单次调用 |
 | `MCP_PERMISSION_PRESET` | `full` | `read-only` 关闭 write/invoke/execute/trace |
 | `MCP_ALLOW_WRITE` / `MCP_ALLOW_INVOKE` / `MCP_ALLOW_EXECUTE` / `MCP_ALLOW_TRACE` | `true` | 逐项权限 |
 | `MCP_DISCOVERY` | `true` | 是否写发现记录 |
@@ -503,7 +555,7 @@ curl -s http://127.0.0.1:12345/ -H "Content-Type: application/json" \
 
 - **DLL 没加载** —— 桥必须匹配 loader。BepInEx 5 会静默跳过 BepInEx 6 构建（看日志里的插件计数）。
   `mcs.dll` 必须与桥 DLL 同目录，否则 `unity_execute_csharp` 不可用。
-- **加载时超时** —— 切场景会占住 Unity 主线程。等游戏空闲后重试；`UNITY_BRIDGE_TIMEOUT` 太短会在加载期误报。
+- **加载时超时** —— 切场景会占住 Unity 主线程。`REQUEST_EXPIRED` 和 `QUEUE_FULL` 表示尚未执行。收到 `OUTCOME_UNKNOWN` 或断线时，先读回状态并核对活动日志，避免重复写入。
 - **`STALE_HANDLE`** —— 会话已变化（切场景、重启）。重新解析句柄。
   读取路径也校验会话，旧 id 不会被静默映射到别的对象。
 - **IL2CPP 字段显示为属性** —— Il2CppInterop 把原生字段（`m_text`、`m_Name` 等）投影成属性。
@@ -546,7 +598,9 @@ curl -s http://127.0.0.1:12345/ -H "Content-Type: application/json" \
 
 ```powershell
 .\build.ps1 -Backend Server      # 只编 mcp-server
-node test-tools.js               # 49 个工具、注解、batch 校验（不用开游戏）
+npm test                         # TypeScript + MCP + mock bridge
+npm run test:bridge              # .NET 10, no Unity required
+node test-tools.js               # 57 个工具、注解、batch 校验（不用开游戏）
 node test.js                     # 真机桥测试（游戏开着）
 $env:UNITY_BACKEND = "Mono"; node test.js
 node verify.js                   # 仓库完整性

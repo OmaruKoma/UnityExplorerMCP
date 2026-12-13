@@ -93,10 +93,11 @@ namespace UnityExplorer.MCPBridge
             catch { return 0; }
         }
 
-        private void RecordUndo(string kind, int instanceId, string typeName, string member,
+        private bool RecordUndo(string kind, int instanceId, string typeName, string member,
             Type valueType, object oldValue)
         {
-            if (!MemberTools.IsScalar(valueType) || MemberTools.IsPointerLike(valueType)) return;
+            if (ReferenceEquals(oldValue, Missing.Value)) return false;
+            if (!MemberTools.IsScalar(valueType) || MemberTools.IsPointerLike(valueType)) return false;
             UndoStore.Record(new UndoEntry
             {
                 Kind = kind,
@@ -109,6 +110,7 @@ namespace UnityExplorer.MCPBridge
                 Session = SessionId,
                 At = DateTime.UtcNow
             });
+            return true;
         }
 
         /// <summary>
@@ -350,23 +352,30 @@ namespace UnityExplorer.MCPBridge
             if (steps < 1) steps = 1;
             if (steps > BridgeConfig.MaxUndo) steps = BridgeConfig.MaxUndo;
 
-            List<UndoEntry> entries = UndoStore.Take(steps);
-            if (entries.Count == 0)
+            if (UndoStore.Peek() == null)
                 return ToolError("NOTHING_TO_UNDO", "No recorded writes to revert.");
 
+            int applied = 0;
+            string failure = null;
             var results = new List<Dictionary<string, object>>();
-            foreach (UndoEntry entry in entries)
+            while (applied < steps)
             {
+                UndoEntry entry = UndoStore.Peek();
+                if (entry == null) break;
                 var row = new Dictionary<string, object>
                 {
                     { "member", entry.Member },
                     { "type", entry.TypeName },
                     { "kind", entry.Kind },
-                    { "handle", entry.Handle },
-                    { "restored", entry.OldText }
+                    { "handle", entry.Handle }
                 };
                 try
                 {
+                    if (entry.Session != SessionId)
+                    {
+                        failure = "STALE_UNDO";
+                        throw new Exception("Cannot undo a write from a different session.");
+                    }
                     Type type = AssemblyInspector.ResolveType(null, entry.TypeName);
                     object instance = entry.InstanceId != 0 ? FindObjectById(entry.InstanceId) : null;
                     if (type == null) throw new Exception("Type no longer resolves: " + entry.TypeName);
@@ -383,22 +392,29 @@ namespace UnityExplorer.MCPBridge
                         field != null ? field.FieldType : property.PropertyType);
                     if (field != null) field.SetValue(field.IsStatic ? null : instance, converted);
                     else property.SetValue(property.GetIsStatic() ? null : instance, converted, null);
+                    UndoStore.Commit(entry);
+                    applied++;
+                    row["restored"] = entry.OldText;
                     row["ok"] = true;
                 }
                 catch (Exception ex)
                 {
+                    if (failure == null) failure = "UNDO_FAILED";
                     row["ok"] = false;
                     row["error"] = ex.Message;
                 }
                 results.Add(row);
+                if (failure != null) break; // Never undo an older write over a failed one.
             }
 
             return new MCPResponse
             {
-                Success = true,
+                Success = failure == null,
+                Error = failure == null ? null : "Undo stopped at the first failed write.",
                 Data = new Dictionary<string, object>
                 {
-                    { "applied", results.Count },
+                    { "code", failure },
+                    { "applied", applied },
                     { "remaining", UndoStore.Count },
                     { "results", results }
                 }
@@ -806,6 +822,8 @@ namespace UnityExplorer.MCPBridge
 
         private MCPResponse HandleFrameCamera(MCPRequest request)
         {
+            MCPResponse stale = ValidateWriteHandle(request);
+            if (stale != null) return stale;
             // Camera first: it may be a handle, an instance id, or "main".
             Camera camera = null;
             if (request.Params is JsonElement j)
@@ -819,16 +837,29 @@ namespace UnityExplorer.MCPBridge
                         if (string.Equals(wanted, "main", StringComparison.OrdinalIgnoreCase))
                             camera = Camera.main;
                         else if (!string.IsNullOrEmpty(wanted))
+                        {
                             camera = FindCameraByName(wanted);
+                            if (camera == null) return ToolError("NO_CAMERA", "No such camera: " + wanted);
+                        }
                     }
                     catch { }
                 }
             }
             int instanceId = ExtractInstanceId(request);
+            if (request.Params is JsonElement cameraArgs)
+            {
+                JsonElement selector;
+                if ((cameraArgs.TryGetProperty("handle", out selector) || cameraArgs.TryGetProperty("instance_id", out selector))
+                    && (instanceId == 0 || cameraArgs.TryGetProperty("camera_name", out selector)))
+                    return InvalidParams("Specify one valid camera selector.");
+            }
             if (camera == null && instanceId != 0)
             {
                 var found = FindObjectById(instanceId);
                 camera = found as Camera;
+#if CPP
+                if (camera == null && found != null) camera = found.TryCast<Camera>();
+#endif
                 if (camera == null)
                     return ToolError("NOT_A_CAMERA", "Target " + instanceId + " is " +
                         (found != null ? found.GetType().Name : "missing") + ", not UnityEngine.Camera");
@@ -848,28 +879,45 @@ namespace UnityExplorer.MCPBridge
             bool lookAt = true;
             bool restore = false;
             bool reverse = false;
+            bool lockCamera = true;
             if (request.Params is JsonElement p)
             {
                 JsonElement tmp;
                 if (p.TryGetProperty("target", out tmp) && tmp.ValueKind == JsonValueKind.Number)
                 { try { targetId = tmp.GetInt32(); } catch { } }
-                if (p.TryGetProperty("target_handle", out tmp) && tmp.ValueKind == JsonValueKind.String)
-                {
-                    try
-                    {
-                        string session;
-                        int parsed;
-                        if (Handle.TryParse(tmp.GetString(), out session, out parsed)) targetId = parsed;
-                    }
-                    catch { }
-                }
                 if (p.TryGetProperty("distance_scale", out tmp)) { try { distanceScale = (float)tmp.GetDouble(); } catch { } }
                 if (p.TryGetProperty("offset_x", out tmp)) { try { offsetX = (float)tmp.GetDouble(); } catch { } }
                 if (p.TryGetProperty("offset_y", out tmp)) { try { offsetY = (float)tmp.GetDouble(); } catch { } }
                 if (p.TryGetProperty("look_at", out tmp)) { try { lookAt = tmp.GetBoolean(); } catch { } }
                 if (p.TryGetProperty("restore", out tmp)) { try { restore = tmp.GetBoolean(); } catch { } }
+                if (p.TryGetProperty("lock_camera", out tmp))
+                {
+                    try { lockCamera = tmp.GetBoolean(); }
+                    catch { return InvalidParams("lock_camera must be true or false"); }
+                }
                 if (p.TryGetProperty("reverse", out tmp)) { try { reverse = tmp.GetBoolean(); } catch { } }
             }
+            if (restore || string.Equals(request.Method, "restore_camera", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    return new MCPResponse { Success = true, Data = ScreenshotCapture.RestoreCamera(camera) };
+                }
+                catch (Exception ex) { return ToolError("RESTORE_CAMERA_FAILED", ex.Message); }
+            }
+            string targetHandle = ExtractString(request, "target_handle");
+            string parsedSession;
+            int parsedId;
+            if (targetHandle != null)
+            {
+                if (!Handle.TryParse(targetHandle, out parsedSession, out parsedId)
+                    || (targetId != 0 && targetId != parsedId))
+                    return InvalidParams("Invalid or conflicting target_handle");
+                targetId = parsedId;
+            }
+            StaleHandleError invalid = Handle.Validate(targetHandle);
+            if (invalid != null)
+                return new MCPResponse { Success = false, Error = invalid.Message, Data = invalid.ToData() };
             if (targetId == 0)
                 return InvalidParams("frame_camera needs target / target_handle (the object to point at)");
 
@@ -883,7 +931,7 @@ namespace UnityExplorer.MCPBridge
                 {
                     Success = true,
                     Data = ScreenshotCapture.FrameCamera(camera, target, distanceScale,
-                        offsetX, offsetY, lookAt, restore, reverse)
+                        offsetX, offsetY, lookAt, reverse, lockCamera)
                 };
             }
             catch (Exception ex)

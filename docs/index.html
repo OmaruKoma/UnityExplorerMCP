@@ -136,7 +136,7 @@
     <div class="badges">
       <a href="https://github.com/OmaruKoma/UnityExplorerMCP/releases"><img alt="Release" src="https://img.shields.io/github/v/release/OmaruKoma/UnityExplorerMCP?color=2ea043&label=release"></a>
       <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3da639.svg">
-      <img alt="Node 18+" src="https://img.shields.io/badge/node-%E2%89%A518-339933?logo=nodedotjs&logoColor=white">
+      <img alt="Node 20+" src="https://img.shields.io/badge/node-%E2%89%A520-339933?logo=nodedotjs&logoColor=white">
       <img alt="IL2CPP or Mono" src="https://img.shields.io/badge/runtime-IL2CPP%20%7C%20Mono-8250df">
     </div>
   </div>
@@ -179,19 +179,21 @@ unity_tail_log              { <span class="s">"lines"</span>: 50 }              
   <section id="install">
     <div class="wrap">
       <h2>Install</h2>
-      <p class="sub">You need a Unity game with BepInEx, Node.js 18+ for the server, and .NET SDK only if you build the bridge yourself.</p>
+      <p class="sub">You need a Unity game with BepInEx or MelonLoader, Node.js 20+ for the server, and .NET SDK only if you build the bridge yourself.</p>
       <div class="steps">
         <div class="step">
           <h3>Drop the bridge into the game</h3>
-          <p>Download the zip matching your loader and extract it into <code>&lt;GAME_ROOT&gt;/BepInEx/plugins/</code>. The DLL and <code>mcs.dll</code> must stay side by side.</p>
-<pre>UnityExplorerMCP-&lt;version&gt;-IL2CPP.zip          <span class="c"># BepInEx 6 + IL2CPP</span>
-UnityExplorerMCP-&lt;version&gt;-Mono-BepInEx6.zip   <span class="c"># BepInEx 6 + Mono</span>
-UnityExplorerMCP-&lt;version&gt;-Mono-BepInEx5.zip   <span class="c"># BepInEx 5 + Mono</span></pre>
+          <p>Download the zip matching your loader and extract it into <code>BepInEx/plugins/</code> or <code>Mods/</code> for MelonLoader. The DLL and <code>mcs.dll</code> must stay side by side.</p>
+<pre>UnityExplorerMCP-1.5.0-IL2CPP.zip          <span class="c"># BepInEx 6 + IL2CPP</span>
+UnityExplorerMCP-1.5.0-Mono-BepInEx6.zip   <span class="c"># BepInEx 6 + Mono</span>
+UnityExplorerMCP-1.5.0-Mono-BepInEx5.zip   <span class="c"># BepInEx 5 + Mono</span>
+UnityExplorerMCP-1.5.0-MelonLoader-IL2CPP.zip
+UnityExplorerMCP-1.5.0-MelonLoader-Mono.zip</pre>
         </div>
         <div class="step">
           <h3>Start the server</h3>
-<pre>unzip unity-explorer-mcp-server-&lt;version&gt;.zip
-cd unity-explorer-mcp-server-&lt;version&gt;
+<pre>unzip unity-explorer-mcp-server-1.5.0.zip
+cd unity-explorer-mcp-server-1.5.0
 npm ci --omit=dev
 node dist/server.js        <span class="c"># speaks MCP on stdio</span></pre>
         </div>
@@ -201,7 +203,7 @@ node dist/server.js        <span class="c"># speaks MCP on stdio</span></pre>
   <span class="s">"mcpServers"</span>: {
     <span class="s">"unity"</span>: {
       <span class="s">"command"</span>: <span class="s">"node"</span>,
-      <span class="s">"args"</span>: [<span class="s">"&lt;REPO_PATH&gt;/mcp-server/dist/server.js"</span>],
+      <span class="s">"args"</span>: [<span class="s">"&lt;SERVER_DIR&gt;/dist/server.js"</span>],
       <span class="s">"env"</span>: { <span class="s">"UNITY_BRIDGE_URL"</span>: <span class="s">"http://127.0.0.1:12345"</span> }
     }
   }
@@ -217,7 +219,7 @@ node dist/server.js        <span class="c"># speaks MCP on stdio</span></pre>
 
   <section id="tools">
     <div class="wrap">
-      <h2>24 tools</h2>
+      <h2>57 tools in v1.5.0</h2>
       <p class="sub">Start with <code>unity_capabilities</code> — it reports the backend, session, tools and limits of the game you attached to.</p>
       <table>
         <thead><tr><th>Group</th><th>Tools</th></tr></thead>
@@ -227,6 +229,13 @@ node dist/server.js        <span class="c"># speaks MCP on stdio</span></pre>
           <tr><td>Types &amp; reflection</td><td><code>unity_inspect</code> · <code>unity_inspect_type</code> · <code>unity_search_members</code> · <code>unity_find_objects_of_type</code></td></tr>
           <tr><td>Values &amp; calls</td><td><code>unity_get_field</code> · <code>unity_set_field</code> · <code>unity_get_property</code> · <code>unity_set_property</code> · <code>unity_get_static</code> · <code>unity_set_static</code> · <code>unity_invoke_method</code> · <code>unity_invoke_static</code></td></tr>
           <tr><td>Runtime</td><td><code>unity_execute_csharp</code> · <code>unity_list_hooks</code> · <code>unity_tail_log</code></td></tr>
+          <tr><td>Selection &amp; diagnostics</td><td><code>unity_list_bridges</code> · <code>unity_select_bridge</code> · <code>unity_diagnostics</code> · <code>unity_activity_log</code></td></tr>
+          <tr><td>Queries &amp; observations</td><td><code>unity_query</code> · <code>unity_search_values</code> · <code>unity_start_instance_scan</code> · <code>unity_get_instance_scan</code> · <code>unity_start_watch</code> · <code>unity_get_watch</code> · <code>unity_stop_watch</code> · <code>unity_watch</code> · <code>unity_wait_for</code></td></tr>
+          <tr><td>Arrays &amp; batches</td><td><code>unity_read_array</code> · <code>unity_decode_byte_array</code> · <code>unity_batch</code></td></tr>
+          <tr><td>Snapshots &amp; recovery</td><td><code>unity_snapshot_object</code> · <code>unity_diff_snapshot</code> · <code>unity_undo_write</code></td></tr>
+          <tr><td>Labels</td><td><code>unity_set_label</code> · <code>unity_list_labels</code> · <code>unity_remove_label</code></td></tr>
+          <tr><td>Method tracing</td><td><code>unity_start_method_trace</code> · <code>unity_stop_method_trace</code> · <code>unity_clear_method_trace</code> · <code>unity_list_method_traces</code> · <code>unity_get_method_trace</code> · <code>unity_build_call_graph</code></td></tr>
+          <tr><td>Visual inspection</td><td><code>unity_dump_material</code> · <code>unity_render_object</code> · <code>unity_capture_screenshot</code> · <code>unity_frame_camera</code> · <code>unity_restore_camera</code></td></tr>
         </tbody>
       </table>
     </div>
@@ -239,7 +248,7 @@ node dist/server.js        <span class="c"># speaks MCP on stdio</span></pre>
       <table>
         <thead><tr><th>Backend</th><th>Status</th><th>Notes</th></tr></thead>
         <tbody>
-          <tr><td>IL2CPP · BepInEx 6</td><td class="ok">live-tested</td><td>Unity 2022.3, all 24 tools</td></tr>
+          <tr><td>IL2CPP · BepInEx 6</td><td class="ok">live-tested</td><td>Unity 2022.3, original 24 tools</td></tr>
           <tr><td>Mono · BepInEx 5</td><td class="ok">live-tested</td><td>Unity 2019.4, BepInEx 5.4</td></tr>
           <tr><td>Mono · BepInEx 6</td><td class="partial">build only</td><td>Same sources, no live runtime yet</td></tr>
         </tbody>

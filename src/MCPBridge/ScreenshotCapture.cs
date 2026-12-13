@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 #if CPP
@@ -16,7 +15,7 @@ namespace UnityExplorer.MCPBridge
     /// PNG capture through reflection so the same source compiles against
     /// Unity 5.x / 2019+ and IL2CPP interop, where module availability differs.
     /// </summary>
-    public static class ScreenshotCapture
+    public static partial class ScreenshotCapture
     {
         public static Dictionary<string, object> Capture(int maxBytes, string outputPath)
         {
@@ -158,6 +157,7 @@ namespace UnityExplorer.MCPBridge
                 previousTarget = camera.targetTexture;
                 render = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
                 camera.targetTexture = render;
+                EnforceCameraLocks();
                 camera.Render();
                 RenderTexture.active = render;
                 var texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
@@ -177,16 +177,9 @@ namespace UnityExplorer.MCPBridge
             }
         }
 
-        /// <summary>
-        /// Points a live game camera at a target: position derived from the target's
-        /// bounds, framed so the whole object fits. Unlike RenderObject this drives a
-        /// real camera, so the player view and screen capture change too. The original
-        /// transform is returned so the caller can undo it (restore=true does that
-        /// immediately).
-        /// </summary>
         public static Dictionary<string, object> FrameCamera(Camera camera,
             UnityEngine.Object target, float distanceScale, float offsetX, float offsetY,
-            bool lookAt, bool restore, bool reverse)
+            bool lookAt, bool reverse, bool lockCamera)
         {
             if (camera == null) throw new Exception("Camera is null");
             if (target == null) throw new Exception("Target is null");
@@ -224,17 +217,22 @@ namespace UnityExplorer.MCPBridge
                 + camTransform.right * (offsetX * radius)
                 + camTransform.up * (offsetY * radius);
 
-            camTransform.position = position;
-            if (lookAt) camTransform.LookAt(bounds.center, up);
-
-            camera.nearClipPlane = Mathf.Max(0.01f, distance - radius * 2f);
-            camera.farClipPlane = Mathf.Max(camera.nearClipPlane + 0.1f, distance + radius * 4f);
-
-            // CinemachineBrain rewrites the camera transform in LateUpdate, so the
-            // framing above is gone one frame later unless the driver is paused.
-            List<Component> paused = restore ? null : PauseCameraDrivers(camera);
-            List<string> reenabled = null;
-            if (restore) reenabled = ResumeCameraDrivers();
+            List<string> paused = SaveAndPause(camera);
+            try
+            {
+                // Disabling a lens driver may immediately reset the FOV.
+                if (lockCamera && camera.fieldOfView != oldFov) camera.fieldOfView = oldFov;
+                camTransform.position = position;
+                if (lookAt) camTransform.LookAt(bounds.center, up);
+                camera.nearClipPlane = Mathf.Max(0.01f, distance - radius * 2f);
+                camera.farClipPlane = Mathf.Max(camera.nearClipPlane + 0.1f, distance + radius * 4f);
+                SetCameraLock(camera, lockCamera);
+            }
+            catch
+            {
+                RestoreCamera(camera);
+                throw;
+            }
 
             var result = new Dictionary<string, object>
             {
@@ -244,6 +242,8 @@ namespace UnityExplorer.MCPBridge
                 { "target_bounds_size", Vec(bounds.size) },
                 { "camera_position", Vec(camTransform.position) },
                 { "camera_rotation", Vec(camTransform.eulerAngles) },
+                { "camera_locked", lockCamera },
+                { "field_of_view", camera.fieldOfView },
                 { "distance", distance },
                 { "near_clip", camera.nearClipPlane },
                 { "far_clip", camera.farClipPlane },
@@ -257,135 +257,9 @@ namespace UnityExplorer.MCPBridge
                         { "far_clip", oldFar }
                     } }
             };
-            if (paused != null)
-                result["camera_drivers_paused"] = DriverNames(paused);
-            if (reenabled != null)
-                result["camera_drivers_resumed"] = reenabled;
-
-            if (restore)
-            {
-                camTransform.position = oldPosition;
-                camTransform.rotation = oldRotation;
-                camera.fieldOfView = oldFov;
-                camera.nearClipPlane = oldNear;
-                camera.farClipPlane = oldFar;
-                result["restored"] = true;
-            }
-            else
-            {
-                result["hint"] = "Camera left in the new position with its transform drivers "
-                    + "paused. Call unity_frame_camera again with restore=true to put it back "
-                    + "(this also re-enables the drivers), or reuse the 'previous' block.";
-            }
+            result["camera_drivers_paused"] = paused;
+            result["hint"] = "Call unity_restore_camera with handle=camera_handle to restore the original view.";
             return result;
-        }
-
-        private static readonly List<Component> _pausedDrivers = new List<Component>();
-
-        /// <summary>
-        /// Disables Cinemachine-style behaviours on the camera so a written
-        /// transform survives past LateUpdate. Enumerated as Component (generic
-        /// Behaviour enumeration returns nothing under IL2CPP) with enabled read
-        /// through reflection.
-        /// </summary>
-        private static List<Component> PauseCameraDrivers(Camera camera)
-        {
-            var paused = new List<Component>();
-            try
-            {
-                foreach (Component component in camera.gameObject.GetComponents<Component>())
-                {
-                    if (component == null) continue;
-                    string typeName = ComponentTypeName(component);
-                    if (typeName.IndexOf("Cinemachine", StringComparison.OrdinalIgnoreCase) < 0)
-                        continue;
-                    if (!SetEnabled(component, false)) continue;
-                    paused.Add(component);
-                    if (!_pausedDrivers.Contains(component)) _pausedDrivers.Add(component);
-                }
-            }
-            catch { }
-            return paused;
-        }
-
-        private static List<string> ResumeCameraDrivers()
-        {
-            var resumed = new List<string>();
-            for (int i = _pausedDrivers.Count - 1; i >= 0; i--)
-            {
-                Component component = _pausedDrivers[i];
-                try
-                {
-                    if (component != null && SetEnabled(component, true))
-                        resumed.Add(ComponentTypeName(component));
-                }
-                catch { }
-                _pausedDrivers.RemoveAt(i);
-            }
-            return resumed;
-        }
-
-        /// <summary>
-        /// IL2CPP hands back base-typed wrappers from GetComponents<Component>(),
-        /// so GetType() reports "Component" and reflection finds no `enabled`.
-        /// Read the native class name and cast through the interop wrapper instead.
-        /// </summary>
-        private static string ComponentTypeName(Component component)
-        {
-#if CPP
-            try
-            {
-                IntPtr klass = IL2CPP.il2cpp_object_get_class(component.Pointer);
-                return Marshal.PtrToStringAnsi(IL2CPP.il2cpp_class_get_name(klass));
-            }
-            catch { }
-#endif
-            try { return component.GetType().Name; }
-            catch { return "?"; }
-        }
-
-        private static bool SetEnabled(Component component, bool enabled)
-        {
-#if CPP
-            try
-            {
-                Behaviour behaviour = component.TryCast<Behaviour>();
-                if (behaviour != null)
-                {
-                    behaviour.enabled = enabled;
-                    return true;
-                }
-            }
-            catch { }
-#endif
-            try
-            {
-                PropertyInfo property = component.GetType().GetProperty("enabled",
-                    BindingFlags.Public | BindingFlags.Instance);
-                if (property == null || !property.CanWrite) return false;
-                property.SetValue(component, enabled, null);
-                return true;
-            }
-            catch { return false; }
-        }
-
-        private static List<string> DriverNames(List<Component> components)
-        {
-            var names = new List<string>();
-            foreach (var component in components)
-            {
-                try { names.Add(ComponentTypeName(component)); }
-                catch { names.Add("?"); }
-            }
-            return names;
-        }
-
-        private static Dictionary<string, object> Vec(Vector3 v)
-        {
-            return new Dictionary<string, object>
-            {
-                { "x", v.x }, { "y", v.y }, { "z", v.z }
-            };
         }
 
         /// <summary>

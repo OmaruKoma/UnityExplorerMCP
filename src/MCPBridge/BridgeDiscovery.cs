@@ -42,7 +42,7 @@ namespace UnityExplorer.MCPBridge
                         { "loader", BridgeConfig.LoaderName },
                         { "unity_version", SafeUnityVersion() },
                         { "session_id", SafeSession() },
-                        { "bridge_version", "1.3.1" },
+                        { "bridge_version", "1.5.0" },
                         { "started_at", DateTime.UtcNow.ToString("o") }
                     };
                     string json = JsonSerializer.Serialize(record);

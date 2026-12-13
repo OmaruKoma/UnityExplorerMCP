@@ -53,6 +53,7 @@ if ($Backend -eq "All" -or $Backend -eq "Server") {
     Push-Location "$RepoRoot\mcp-server"
     try {
         npm install
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install MCP Server dependencies" }
         npm run build
         if ($LASTEXITCODE -ne 0) {
             Write-Error "Failed to build MCP Server"

@@ -25,8 +25,11 @@ namespace UnityExplorer.MCPBridge
         public static readonly int StringLimit = GetInt("MCP_OUTPUT_LIMIT", 8192);
         public static readonly int ByteLimit = GetInt("MCP_BYTE_LIMIT", 32768);
         public static readonly int RequestTimeoutMs = GetInt("MCP_REQUEST_TIMEOUT_MS", 30000);
+        public static readonly int RequestsPerFrame = GetInt("MCP_REQUESTS_PER_FRAME", 4);
+        public static readonly int FrameBudgetMs = GetInt("MCP_FRAME_BUDGET_MS", 4);
         public static readonly int PreferredPort = GetInt("MCP_BRIDGE_PORT", 12345);
         public static readonly int PortSpan = GetInt("MCP_BRIDGE_PORT_SPAN", 20);
+        public static readonly bool RunInBackground = GetBool("MCP_RUN_IN_BACKGROUND", "run_in_background", true);
         public static readonly bool DiscoveryEnabled = GetBool("MCP_DISCOVERY", "discovery", true);
         public static readonly bool AuditEnabled = GetBool("MCP_AUDIT", "audit", true);
 
@@ -49,12 +52,6 @@ namespace UnityExplorer.MCPBridge
             Preset != "read-only" && GetBool("MCP_ALLOW_EXECUTE", "allow_execute", true);
         public static readonly bool AllowTrace =
             Preset != "read-only" && GetBool("MCP_ALLOW_TRACE", "allow_trace", true);
-        /// <summary>
-        /// Getter-shaped invoke_method calls (GetFloat, GetTexture, ...) stay
-        /// available in the read-only preset; setters and destructive calls do not.
-        /// </summary>
-        public static readonly bool AllowInvokeReadOnly =
-            Preset == "read-only" && GetBool("MCP_ALLOW_INVOKE_READONLY", "allow_invoke_readonly", true);
 
         public static Dictionary<string, object> Permissions()
         {
@@ -64,7 +61,7 @@ namespace UnityExplorer.MCPBridge
                 { "read", true },
                 { "write", AllowWrite },
                 { "invoke", AllowInvoke },
-                { "invoke_read_only", AllowInvoke || AllowInvokeReadOnly },
+                { "invoke_read_only", AllowInvoke },
                 { "execute", AllowExecute },
                 { "trace", AllowTrace }
             };

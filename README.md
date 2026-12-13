@@ -2,11 +2,11 @@
 
 **Runtime MCP bridge for Unity games.** Give an AI agent a debugger-grade grip on a *running* Unity game: walk the scene, explore the type system, read and write fields and properties, call methods, execute C# in-process and tail the BepInEx log — through the Model Context Protocol.
 
-UnityExplorerMCP connects MCP-compatible AI clients to live Unity game processes through a BepInEx plugin. It supports both IL2CPP and Mono, and is designed for runtime inspection, mod debugging, and live experimentation without requiring the Unity Editor or game project files.
+UnityExplorerMCP connects MCP-compatible AI clients to live Unity game processes through BepInEx or MelonLoader. It supports both IL2CPP and Mono, and is designed for runtime inspection, mod debugging, and live experimentation without requiring the Unity Editor or game project files.
 
 [![Release](https://img.shields.io/github/v/release/OmaruKoma/UnityExplorerMCP?color=2ea043&label=release)](https://github.com/OmaruKoma/UnityExplorerMCP/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3da639.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A518-339933?logo=nodedotjs&logoColor=white)](#requirements)
+[![Node](https://img.shields.io/badge/node-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](#requirements)
 [![Runtimes](https://img.shields.io/badge/runtime-IL2CPP%20%7C%20Mono-8250df)](#supported-runtimes)
 [![MCP](https://img.shields.io/badge/MCP-stdio-6f42c1)](https://modelcontextprotocol.io)
 
@@ -19,6 +19,7 @@ English | [简体中文](README.zh-CN.md)
 ## Contents
 
 - [Why a runtime MCP](#why-a-runtime-mcp)
+- [1.5.0 and Agent Skill](#150-and-agent-skill)
 - [Quick start](#quick-start)
 - [What's new in 1.3](#whats-new-in-13)
 - [Features](#features)
@@ -54,16 +55,21 @@ loaded at runtime, and ships the same Mono.CSharp engine (`mcs.dll`) for C# exec
 Development and testing target the maintained
 [yukieiji/UnityExplorer](https://github.com/yukieiji/UnityExplorer) fork.
 
+## 1.5.0 and Agent Skill
+
+Update the bridge and server together. The [v1.5.0 release](https://github.com/OmaruKoma/UnityExplorerMCP/releases/tag/v1.5.0) includes five bridge builds and a server package with the optional Skill. For Codex, copy the complete [unity-explorer](skills/unity-explorer/SKILL.md) folder into the target workspace's `.agents/skills/` and start a new session with `$unity-explorer`. Configure the MCP connection separately.
+
+- Start a watch, perform an action and read the changes with `unity_get_watch`. The game keeps updating when unfocused by default. Set `run_in_background=false` in the bridge config to preserve the original game setting.
+- Selection checks the live PID and bridge identity. Select again and refresh handles after changing players. HTTP selection is shared within a server process. Use separate servers for concurrent targets.
+- Both `read-only` and `unity_batch` reject generic invocations, including Get-prefixed methods. The old `MCP_ALLOW_INVOKE_READONLY` switch is retired. Use `unity_dump_material` for material reads. Property getters can still execute game logic.
+- Camera moves, restoration and writing screenshots to disk require write access. Only writes returning `undo_recorded: true` enter the undo stack. Undo stops on failure, keeps the failed entry and counts successful restores in `applied`.
+
 ## Quick start
 
-1. **Drop the bridge into the game** — extract the zip matching your loader into
-   `<GAME_ROOT>/BepInEx/plugins/` (the DLL and `mcs.dll` must stay side by side).
-2. **Start the game** — `BepInEx/LogOutput.log` should contain
-   `[MCPBridge] Started on port 12345`.
-3. **Add the server to your MCP client** — point `command` at
-   `node <REPO_PATH>/mcp-server/dist/server.js` (no URL needed; bridges are discovered).
-4. **Verify** — call `unity_capabilities`: backend, pid, session, permissions and limits come
-   back from the live process.
+1. Extract the matching bridge and `mcs.dll` together into `BepInEx/plugins/` or `Mods/` for MelonLoader.
+2. Start the game. Check `BepInEx/LogOutput.log` or `MelonLoader/Latest.log` for the bridge.
+3. Extract the server package and run `npm ci --omit=dev` in the extracted folder using Node.js 20+.
+4. Set your MCP client command to `node` with the absolute path to `dist/server.js` as its argument. Restart the client and call `unity_capabilities` to verify the version, PID and permissions.
 
 Prebuilt zips live on the [Releases](https://github.com/OmaruKoma/UnityExplorerMCP/releases)
 page; if none matches the version you need, build from source (Option B below).
@@ -151,7 +157,7 @@ truncated (`truncated`/`length`/`sha256`/`head`/`tail`), and errors are structur
 ```
 
 - The bridge executes every Unity API call on the **game's main thread**; requests queue until
-  the frame is free (scene loads block, so long loads can time out — retry when idle).
+  the frame is free (scene loads can cause timeouts, verify mutations before retrying).
 - Tool-layer code is backend-neutral. IL2CPP-only paths (`il2cpp_*`, raw marshalling) sit behind
   `#if CPP`; the Mono build (net35, no `System.Text.Json`) carries a minimal compatible JSON layer
   so call sites stay identical.
@@ -190,7 +196,7 @@ any runtime difference is reported truthfully by `unity_capabilities`, never ass
 ## Requirements
 
 - A Unity game with **BepInEx 5/6** or **MelonLoader 0.6+** (IL2CPP or Mono)
-- **Node.js 18+** — MCP server
+- **Node.js 20+** — MCP server
 - **.NET SDK** — only if you build the C# bridge yourself
 
 UnityExplorer itself is **not** required at runtime.
@@ -199,15 +205,15 @@ UnityExplorer itself is **not** required at runtime.
 
 ### Option A — prebuilt (recommended)
 
-1. Download the bridge for your loader from [Releases](https://github.com/OmaruKoma/UnityExplorerMCP/releases) (assets are `1.3.1` for this version):
+1. Download the bridge for your loader from [Releases](https://github.com/OmaruKoma/UnityExplorerMCP/releases):
 
    | Asset | For |
    |---|---|
-   | `UnityExplorerMCP-1.3.1-IL2CPP.zip` | IL2CPP games on BepInEx 6 |
-   | `UnityExplorerMCP-1.3.1-Mono-BepInEx6.zip` | Mono games on BepInEx 6 (Unity Mono) |
-   | `UnityExplorerMCP-1.3.1-Mono-BepInEx5.zip` | Mono games on BepInEx 5 |
-   | `UnityExplorerMCP-1.3.1-MelonLoader-IL2CPP.zip` | IL2CPP games on MelonLoader |
-   | `UnityExplorerMCP-1.3.1-MelonLoader-Mono.zip` | Mono games on MelonLoader |
+   | `UnityExplorerMCP-1.5.0-IL2CPP.zip` | IL2CPP games on BepInEx 6 |
+   | `UnityExplorerMCP-1.5.0-Mono-BepInEx6.zip` | Mono games on BepInEx 6 (Unity Mono) |
+   | `UnityExplorerMCP-1.5.0-Mono-BepInEx5.zip` | Mono games on BepInEx 5 |
+   | `UnityExplorerMCP-1.5.0-MelonLoader-IL2CPP.zip` | IL2CPP games on MelonLoader |
+   | `UnityExplorerMCP-1.5.0-MelonLoader-Mono.zip` | Mono games on MelonLoader |
 
 2. Extract the zip into the loader's mod folder: `<GAME_ROOT>/BepInEx/plugins/` for BepInEx,
    `<GAME_ROOT>/Mods/` for MelonLoader. It contains the bridge DLL and `mcs.dll` (required for
@@ -221,11 +227,11 @@ UnityExplorer itself is **not** required at runtime.
    [UnityExplorer MCP Bridge] MCP Bridge started on port 12345  # MelonLoader
    ```
 
-4. Set up the server from `unity-explorer-mcp-server-1.3.1.zip`:
+4. Set up the server from `unity-explorer-mcp-server-1.5.0.zip`:
 
    ```bash
-   unzip unity-explorer-mcp-server-1.3.1.zip
-   cd unity-explorer-mcp-server-1.3.1
+   unzip unity-explorer-mcp-server-1.5.0.zip
+   cd unity-explorer-mcp-server-1.5.0
    npm ci --omit=dev
    node dist/server.js        # speaks MCP on stdio
    ```
@@ -309,7 +315,7 @@ Then ask your agent to call `unity_capabilities`. If it answers, the whole chain
 
 ## Tools
 
-49 tools. Start every session with `unity_capabilities` — it reports backend, session, pid,
+57 tools. Start every session with `unity_capabilities` — it reports backend, session, pid,
 permissions, features, limits and marshalling support for the game you are attached to.
 
 **Session and discovery**
@@ -318,6 +324,14 @@ permissions, features, limits and marshalling support for the game you are attac
 |---|---|
 | `unity_capabilities` | Backend, session, pid, permissions, features, limits, marshalling |
 | `unity_ping` / `unity_scene_info` | Connectivity, current scene, session |
+| `unity_diagnostics` | Live target, focus, background execution, active watches, permissions, queue, frame budgets, undo and camera state |
+| `unity_query` | Combine name, path substring and component type filters on GameObjects |
+| `unity_start_watch` | Start sampling one scalar member in the player and return `watch_id` and the initial value immediately |
+| `unity_get_watch` | Read status, sample count and a page of changes without consuming them |
+| `unity_stop_watch` | Take one final sample and stop. Safe to repeat |
+| `unity_watch` | Sample a scalar member and record timestamped changes |
+| `unity_wait_for` | Wait for an active scene, active object or scalar member value |
+| `unity_restore_camera` | Pass camera_handle as handle to restore the pose before the first framing |
 | `unity_list_bridges` / `unity_select_bridge` | Discover live games and choose one |
 | `unity_list_assemblies` | Loaded assemblies (`filter`, paging) |
 
@@ -378,10 +392,14 @@ tool renders the live camera to a RenderTexture instead and reports which path w
 `source` (`screen_capture` or `camera_render`). The camera path excludes screen-space overlay UI.
 `flat_color` is reported only when both paths come back single-colour.
 
-`unity_frame_camera` computes the distance from the target's bounds and the camera FOV, then
-writes the transform. Cinemachine-style drivers on the camera are paused first; otherwise they
-rewrite the transform in `LateUpdate` and the framing disappears within a frame. `restore=true`
-puts the camera back and re-enables the drivers.
+Since 1.4.1, `unity_frame_camera` holds the camera's world position, rotation, field of view, clipping planes
+and orthographic size. The view stays fixed when the target or parent rig moves. Reframe to change the view.
+Set `lock_camera: false` for one-time framing with Cinemachine paused and no continuous pose correction.
+Check `features.camera_lock` in `unity_capabilities` and `locked_camera_handles` in `unity_diagnostics`.
+
+Restore in either mode. Pass the returned `camera_handle` as `handle` to `unity_restore_camera` or use
+`unity_frame_camera` with `restore: true` on that camera. This restores the first saved pose and resumes
+the drivers paused by the bridge. A scene change or bridge shutdown releases locks. A client disconnect leaves them active.
 
 `unity_render_object` frames the object's bounds with a throwaway camera and renders to a
 RenderTexture, so the result does not depend on what the game last composited (screen capture
@@ -438,19 +456,46 @@ unity_capabilities → search_members → find_objects_of_type → inspect
 unity_snapshot_object { handle }        → snap-1
 unity_set_field { handle, field, value }
 unity_diff_snapshot { snapshot: "snap-1", rebase: true }
-unity_undo_write { steps: 1 }           # if the diff is wrong
+unity_undo_write { steps: 1 }           # only if undo_recorded and this is still the latest write
 ```
 
-**One turn instead of six**
+**Chain two reads**
 
 ```text
 unity_batch { calls: [
-  { tool: "unity_scene_info" },
-  { tool: "unity_find_objects_of_type", arguments: { type: "Game.ShopController" } },
-  { tool: "unity_inspect", arguments: { handle: "Shop#1:-33814" } },
-  { tool: "unity_get_field", arguments: { handle: "Shop#1:-33814", field: "_isReady" } }
+  { tool: "unity_query", arguments: { path_contains: "Canvas/Shop", name_contains: "Buy", limit: 5 } },
+  { tool: "unity_get_components", handle_from: 0 }
 ] }
 ```
+
+`handle_from` uses a zero-based index into earlier successful results. It requires a unique handle. Disambiguate multiple matches first. Reads run sequentially and may span frames.
+
+**Async observation and background execution**
+
+Check `features.async_watch` in `unity_capabilities`. For clients that serialize calls, use a current component handle and run these steps in order.
+
+```text
+unity_start_watch { handle, member: "_isReady", interval_ms: 250, timeout_ms: 60000 }
+# Save the returned watch_id, trigger the event and allow at least one sample interval.
+unity_get_watch { watch_id, cursor: 0, limit: 8 }
+unity_stop_watch { watch_id }
+```
+
+Prefer fields. Property getters may run game code. Sampling runs on Unity's main thread every 100–5000 ms for 1000–300000 ms. The timeout must exceed the interval. Strings are limited to 1024 characters. Short transitions between frames or samples can be missed. Pass `next_cursor` back as `cursor` to poll for new changes. Each page holds up to 8 changes. Continue while `next_cursor < total`, even after `done=true`.
+
+Each player supports 8 active watches and retains up to 16 jobs, evicting the earliest started completed job first. Disconnecting leaves jobs running. A timeout, 100 changes, session change or read failure ends sampling. Check `status` and `error`. Stop your own watches during cleanup.
+
+The bridge enables background execution by default. Gameplay may advance and CPU/GPU use may continue while unfocused. Set `run_in_background=false` in the game config and restart to preserve the game's setting. Disabling the bridge restores settings it changed. Check `is_focused`, `run_in_background`, `background_requested`, `background_changed` and `active_watch_ids` in `unity_diagnostics`. Games can still implement their own pause logic. Bring the player to the foreground if requests time out after losing focus.
+
+**Blocking observation and waits**
+
+```text
+unity_wait_for { scene: "Shop", timeout_ms: 10000 }
+unity_watch { handle, member: "_isReady", interval_ms: 500, timeout_ms: 5000 }
+unity_wait_for { handle, member: "_isReady", equals: true }
+```
+
+The server polls at 250–5000 ms intervals for 250–30000 ms, recording up to 50 changes. Short transitions can be missed. To wait for an active object, pass `name_contains` alone.
 
 **Which object shows this text?**
 
@@ -470,7 +515,7 @@ patch state. The finished mod does not depend on this project.
 | Variable | Default | Scope |
 |---|---|---|
 | `UNITY_BRIDGE_URL` | — | Pins one bridge URL; when unset, discovery/port scan picks the target |
-| `UNITY_BRIDGE_PID` | — | Prefer the discovered bridge with this process id |
+| `UNITY_BRIDGE_PID` | — | Require this live PID, including during fallback discovery |
 | `UNITY_BRIDGE_TIMEOUT` | `120000` | Server → bridge request timeout (ms); raise for long `execute_csharp` |
 | `UNITY_MCP_MAX_BYTES` | `1500000` | Hard cap on tool-result text |
 | `UNITY_RESULT_BUDGET` | `120000` | Model-facing result budget before largest-array trimming |
@@ -480,8 +525,12 @@ patch state. The finished mod does not depend on this project.
 | `UNITY_GAME_ROOT` | — | Game root for `unity_tail_log` auto-detection |
 | `UNITY_MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `UNITY_MCP_HTTP_PORT` | `8765` | Streamable HTTP port (`--transport http`) |
+| `MCP_RUN_IN_BACKGROUND` | `true` | Keep Unity running when unfocused. Use `0` or set `run_in_background=false` in the game config to leave the game setting untouched |
 | `MCP_BRIDGE_PORT` | `12345` | Preferred bridge port; walks forward when busy |
 | `MCP_BRIDGE_PORT_SPAN` | `20` | How many ports to try after the preferred one |
+| `MCP_REQUEST_TIMEOUT_MS` | `30000` | Response deadline, shortened by the caller's timeout |
+| `MCP_REQUESTS_PER_FRAME` | `4` | Maximum requests dequeued per frame |
+| `MCP_FRAME_BUDGET_MS` | `4` | Frame budget checked between requests, cannot interrupt a running call |
 | `MCP_PERMISSION_PRESET` | `full` | `read-only` disables write/invoke/execute/trace |
 | `MCP_ALLOW_WRITE` / `MCP_ALLOW_INVOKE` / `MCP_ALLOW_EXECUTE` / `MCP_ALLOW_TRACE` | `true` | Per-capability gates |
 | `MCP_DISCOVERY` | `true` | Write the discovery record |
@@ -523,8 +572,7 @@ stdio MCP can use the bridge through the bundled Node server; direct HTTP is for
 - **DLL not loaded** — the bridge build must match the loader. BepInEx 5 silently skips BepInEx 6
   builds (check the plugin count in `LogOutput.log`). `mcs.dll` must sit next to the bridge DLL,
   or `unity_execute_csharp` fails.
-- **Timeouts during loads** — scene loads block Unity's main thread. Wait until the game is idle
-  and retry; a short `UNITY_BRIDGE_TIMEOUT` will misreport during loading.
+- **Timeouts during loads** — scene loads block Unity's main thread. `REQUEST_EXPIRED` and `QUEUE_FULL` mean the call did not run. After `OUTCOME_UNKNOWN` or a disconnect, check the state and activity log before retrying.
 - **`STALE_HANDLE`** — the session changed (scene load, restart). Re-resolve the handle.
   Reads validate the session too, so an old id is never silently mapped to a different object.
 - **IL2CPP fields look like properties** — Il2CppInterop projects native fields (`m_text`,
@@ -573,7 +621,9 @@ inspect first, change second; use snapshots/diff and `unity_undo_write` while ex
 
 ```powershell
 .\build.ps1 -Backend Server      # mcp-server only
-node test-tools.js               # 49 tools, annotations, batch guard (no game needed)
+npm test                         # TypeScript + MCP + mock bridge
+npm run test:bridge              # .NET 10, no Unity required
+node test-tools.js               # 57 tools, annotations, batch guard (no game needed)
 node test.js                     # live bridge tests (game running)
 $env:UNITY_BACKEND = "Mono"; node test.js
 node verify.js                   # repo integrity

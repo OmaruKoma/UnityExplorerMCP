@@ -16,6 +16,7 @@ export interface BridgeInfo {
   loader?: string;
   unity_version?: string;
   session_id?: string;
+  bridge_id?: string;
   bridge_version?: string;
   started_at?: string;
   alive: boolean;
@@ -36,9 +37,9 @@ export class MultiBridgeError extends Error {
 
 const EXPLICIT_URL = process.env.UNITY_BRIDGE_URL?.trim() || "";
 const EXPLICIT_PID = process.env.UNITY_BRIDGE_PID?.trim() || "";
-const DEFAULT_URL = "http://127.0.0.1:12345";
+
 const DEFAULT_PORT = 12345;
-const PORT_SCAN_SPAN = 20;
+const PORT_SCAN_SPAN = 21;
 const BRIDGE_TIMEOUT = positiveInt(process.env.UNITY_BRIDGE_TIMEOUT, 120_000);
 const PING_TIMEOUT = Math.min(BRIDGE_TIMEOUT, 5_000);
 const PROBE_TIMEOUT = Math.min(PING_TIMEOUT, 1_500);
@@ -82,7 +83,11 @@ function bridgeFromRecord(record: any): BridgeInfo | null {
 export class BridgeManager {
   private clients = new Map<string, AxiosInstance>();
   private targets = new Map<string, BridgeInfo>();
-  private selectedUrl: string | null = EXPLICIT_URL || null;
+  private selectedUrl: string | null = null;
+  private selectedId?: string;
+  private revision = 0;
+  get selectionRevision(): number { return this.revision; }
+  private selectedPid?: number;
   private connected = new Map<string, boolean>();
   private discoveryAt = 0;
   private discovering: Promise<BridgeInfo[]> | null = null;
@@ -97,6 +102,7 @@ export class BridgeManager {
       client = axios.create({
         baseURL: url,
         timeout: BRIDGE_TIMEOUT,
+        maxRedirects: 0,
         headers: { "Content-Type": "application/json" },
         maxContentLength: Infinity,
         maxBodyLength: Infinity,
@@ -114,16 +120,22 @@ export class BridgeManager {
       const response = await this.client(url).post(
         "/",
         { method: "ping", params: {} },
-        { timeout }
+        { timeout, headers: { "X-Unity-Timeout-Ms": String(Math.max(1, timeout - 50)) } }
       );
       const data = response.data;
+      const info = data?.Data ?? data?.data;
       const alive = Boolean(data?.Success ?? data?.success);
-      this.connected.set(url, alive);
-      return { alive, data: data?.Data ?? data?.data };
+      this.connected.set(url, alive && (this.selectedUrl !== url || this.matchesSelection(info)));
+      return { alive, data: info };
     } catch {
       this.connected.set(url, false);
       return { alive: false };
     }
+  }
+
+  private matchesSelection(data: any): boolean {
+    return Number(data?.Pid ?? data?.pid) === this.selectedPid &&
+      (!this.selectedId || (data?.BridgeId ?? data?.bridge_id) === this.selectedId);
   }
 
   /** Discover live bridges: discovery files first, port scan as fallback. */
@@ -148,83 +160,46 @@ export class BridgeManager {
         });
       }
 
-      try {
-        const files = await fs.readdir(DISCOVERY_DIR);
-        for (const file of files) {
-          if (!file.endsWith(".json")) continue;
-          try {
-            const raw = await fs.readFile(path.join(DISCOVERY_DIR, file), "utf8");
-            const info = bridgeFromRecord(JSON.parse(raw));
-            if (!info) continue;
-            if (EXPLICIT_PID && String(info.pid) !== EXPLICIT_PID) continue;
-            records.set(info.port, info);
-          } catch {
-            // A half-written or stale file is not a discovery failure.
+      if (!EXPLICIT_URL) {
+        try {
+          for (const file of await fs.readdir(DISCOVERY_DIR)) {
+            if (!file.endsWith(".json")) continue;
+            try {
+              const raw = await fs.readFile(path.join(DISCOVERY_DIR, file), "utf8");
+              const info = bridgeFromRecord(JSON.parse(raw));
+              if (info) records.set(info.port, info);
+            } catch { /* incomplete record */ }
           }
-        }
-      } catch {
-        // No discovery directory yet: fall through to the port scan.
+        } catch { /* no records yet */ }
       }
 
-      if (records.size === 0 && !EXPLICIT_URL) {
+      // A crashed game's discovery file can point to a different live process.
+      const check = async (info: BridgeInfo): Promise<BridgeInfo> => {
+        const { alive, data } = await this.pingUrl(info.url, PROBE_TIMEOUT);
+        if (!alive) return { ...info, alive: false };
+        const pid = Number(data?.Pid ?? data?.pid) || undefined;
+        return {
+          url: info.url, port: info.port, pid, current: false,
+          alive: !!pid && (!EXPLICIT_PID || String(pid) === EXPLICIT_PID),
+          backend: data?.Backend ?? data?.backend,
+          loader: data?.Loader ?? data?.loader,
+          unity_version: data?.UnityVersion ?? data?.unity_version,
+          session_id: data?.SessionId ?? data?.session_id,
+          bridge_id: data?.BridgeId ?? data?.bridge_id,
+          bridge_version: data?.BridgeVersion ?? data?.bridge_version,
+          started_at: pid === info.pid ? info.started_at : undefined,
+        };
+      };
+      const checked = await Promise.all([...records.values()].map(check));
+      if (!EXPLICIT_URL && !checked.some((info) => info.alive)) {
+        const probes = [];
         for (let offset = 0; offset < PORT_SCAN_SPAN; offset++) {
           const port = DEFAULT_PORT + offset;
-          records.set(port, {
-            port,
-            url: urlForPort(port),
-            alive: false,
-            current: false,
-          });
+          if (!records.has(port)) {
+            probes.push(check({ port, url: urlForPort(port), alive: false, current: false }));
+          }
         }
-      }
-
-      const checked = await Promise.all(
-        [...records.values()].map(async (info) => {
-          const ping = await this.pingUrl(info.url, PROBE_TIMEOUT);
-          if (!ping.alive) return { ...info, alive: false };
-          const data = ping.data ?? {};
-          return {
-            ...info,
-            pid: info.pid ?? (Number(data.Pid ?? data.pid) || undefined),
-            backend: info.backend ?? data.Backend ?? data.backend,
-            loader: info.loader ?? data.Loader ?? data.loader,
-            unity_version: info.unity_version ?? data.UnityVersion,
-            session_id: info.session_id ?? data.SessionId,
-            bridge_version: info.bridge_version ?? data.BridgeVersion,
-            alive: true,
-          };
-        })
-      );
-
-      // Stale discovery files can outlive a crashed game: if nothing answered,
-      // fall back to scanning the default port range.
-      if (!EXPLICIT_URL && !checked.some((info) => info.alive)) {
-        const ports: number[] = [];
-        for (let offset = 0; offset < PORT_SCAN_SPAN; offset++) {
-          ports.push(DEFAULT_PORT + offset);
-        }
-        const probes = await Promise.all(
-          ports.map(async (port) => {
-            const ping = await this.pingUrl(urlForPort(port), PROBE_TIMEOUT);
-            return { port, ping };
-          })
-        );
-        for (const { port, ping } of probes) {
-          if (!ping.alive) continue;
-          const data = ping.data ?? {};
-          checked.push({
-            port,
-            url: urlForPort(port),
-            pid: Number(data.Pid ?? data.pid) || undefined,
-            backend: data.Backend ?? data.backend,
-            loader: data.Loader ?? data.loader,
-            unity_version: data.UnityVersion,
-            session_id: data.SessionId,
-            bridge_version: data.BridgeVersion,
-            alive: true,
-            current: false,
-          });
-        }
+        checked.push(...(await Promise.all(probes)).filter((b) => b.alive));
       }
 
       this.targets = new Map(
@@ -243,26 +218,24 @@ export class BridgeManager {
 
   async list(): Promise<BridgeInfo[]> {
     const bridges = await this.discover(true);
-    if (this.selectedUrl && !bridges.some((b) => b.url === this.selectedUrl)) {
-      // An explicit URL may point at a bridge without a discovery file.
-      bridges.push({
-        port: Number(new URL(this.selectedUrl).port) || 0,
-        url: this.selectedUrl,
-        alive: this.connected.get(this.selectedUrl) ?? false,
-        current: true,
-      });
-    }
-    return bridges.map((b) => ({ ...b, current: b.url === this.selectedUrl }));
+    return bridges.map((b) => ({
+      ...b,
+      current: b.alive && b.url === this.selectedUrl && this.matchesSelection(b),
+    }));
   }
 
   async select(pid?: number, port?: number): Promise<BridgeInfo> {
+    if (pid === undefined && port === undefined)
+      throw new Error("Specify a pid or port.");
     const bridges = await this.discover(true);
-    const match = bridges.find(
+    const matches = bridges.filter(
       (b) =>
         b.alive &&
         (pid === undefined || b.pid === pid) &&
         (port === undefined || b.port === port)
     );
+    if (matches.length > 1) throw new MultiBridgeError(matches);
+    const match = matches[0];
     if (!match) {
       throw new Error(
         `No live bridge matched ${pid !== undefined ? `pid ${pid}` : ""}${
@@ -270,29 +243,31 @@ export class BridgeManager {
         }${port !== undefined ? `port ${port}` : ""}.`
       );
     }
-    this.selectedUrl = match.url;
-    this.connected.set(match.url, true);
-    return match;
+    this.pin(match);
+    return { ...match, current: true };
   }
 
-  /**
-   * Pick a target before a bridge call. Explicit URL wins; a single live
-   * bridge is selected automatically; several live bridges require a choice.
-   */
+  private pin(target: BridgeInfo): string {
+    this.revision++;
+    this.selectedUrl = target.url;
+    this.selectedId = target.bridge_id;
+    this.selectedPid = target.pid;
+    this.connected.set(target.url, true);
+    return target.url;
+  }
+
   async ensureTarget(): Promise<string> {
     if (this.selectedUrl) return this.selectedUrl;
-
-    const bridges = await this.discover();
-    const alive = bridges.filter((b) => b.alive);
-    if (alive.length === 1) {
-      this.selectedUrl = alive[0].url;
-      this.connected.set(alive[0].url, true);
-      return alive[0].url;
-    }
+    const alive = (await this.discover()).filter((b) => b.alive);
+    if (this.selectedUrl) return this.selectedUrl;
+    if (alive.length === 1) return this.pin(alive[0]);
     if (alive.length > 1) throw new MultiBridgeError(alive);
-
-    this.selectedUrl = DEFAULT_URL;
-    return this.selectedUrl;
+    // Never pin an unverified default port. Retry discovery on the next call.
+    this.discoveryAt = 0;
+    throw new Error((EXPLICIT_PID
+      ? "No live Unity bridge for PID " + EXPLICIT_PID
+      : "No live Unity bridge. Start the game and retry.") +
+      " If the game pauses when unfocused, bring it to the foreground and check unity_diagnostics.");
   }
 
   isConnected(): boolean {
@@ -302,21 +277,29 @@ export class BridgeManager {
   }
 
   async ping(): Promise<boolean> {
-    const url = await this.ensureTarget();
+    if (!this.selectedUrl) {
+      // Discovery already confirmed the PID and bridge ID with a live ping.
+      await this.ensureTarget();
+      return this.isConnected();
+    }
+    const url = this.selectedUrl;
     const result = await this.pingUrl(url);
-    return result.alive;
+    const same = result.alive && this.matchesSelection(result.data);
+    this.connected.set(url, same);
+    if (result.alive && !same) throw new Error("Bridge changed. Call unity_select_bridge again.");
+    return same;
   }
 
   /** Never throws: transport failures are folded into the bridge envelope. */
-  async request(method: string, params: any = {}): Promise<any> {
+  async request(method: string, params: any = {}, timeoutMs = BRIDGE_TIMEOUT, signal?: AbortSignal): Promise<any> {
     let url: string;
     try {
-      url = await this.ensureTarget();
+      url = this.selectedUrl ?? await this.ensureTarget();
     } catch (error: any) {
       return {
         Success: false,
         Data: {
-          code: "MULTIPLE_BRIDGES",
+          code: error instanceof MultiBridgeError ? "MULTIPLE_BRIDGES" : "NO_BRIDGE",
           bridges: (error as MultiBridgeError).bridges?.map((b) => ({
             pid: b.pid,
             port: b.port,
@@ -329,27 +312,30 @@ export class BridgeManager {
     }
 
     try {
-      const response = await this.client(url).post("/", { method, params });
+      const timeout = Math.min(BRIDGE_TIMEOUT, timeoutMs);
+      const response = await this.client(url).post("/", {
+        method, params, ExpectedBridgeId: this.selectedId, ExpectedPid: this.selectedPid,
+      }, { timeout, signal, headers: { "X-Unity-Timeout-Ms": String(Math.max(1, timeout - 50)) } });
       const data = response.data;
       if (!data || typeof data !== "object") {
         return {
           Success: false,
-          Data: null,
+          Data: { code: "OUTCOME_UNKNOWN" },
           Error: `bridge ${method} returned non-object response (${typeof data})`,
         };
       }
-      this.connected.set(url, data.Success ?? data.success ?? true);
+      this.connected.set(url, data?.Data?.code !== "TARGET_CHANGED");
       return data;
     } catch (error: any) {
       this.connected.set(url, false);
       if (error?.response?.data) return error.response.data;
       const detail =
         error?.code === "ECONNABORTED"
-          ? `timed out after ${BRIDGE_TIMEOUT}ms`
+          ? `timed out after ${Math.min(BRIDGE_TIMEOUT, timeoutMs)}ms`
           : error?.message ?? String(error);
       return {
         Success: false,
-        Data: null,
+        Data: { code: "OUTCOME_UNKNOWN" },
         Error: `bridge ${method} failed: ${detail} (url ${url})`,
       };
     }

@@ -1,19 +1,23 @@
 # Installation
 
 > All paths below are relative to your local clone of this repository.
-> Replace `<GAME_ROOT>` with the folder of your Unity game (the one containing `BepInEx/`).
+> Replace `<GAME_ROOT>` with the folder of your Unity game.
 
 ## Requirements
 
 - A Unity game with **BepInEx 5/6** or **MelonLoader 0.6+** installed (IL2CPP or Mono)
-- **Node.js 18+** (MCP Server)
+- **Node.js 20+** (MCP Server)
 - **.NET SDK** (building the C# bridge)
 
 UnityExplorer itself is not required at runtime; the bridge ships its own Mono.CSharp (`mcs.dll`).
 Prebuilt DLLs are attached to [Releases](https://github.com/OmaruKoma/UnityExplorerMCP/releases)
 if you would rather skip the build.
 
-## Step 1: Build
+## Prebuilt packages
+
+Download the bridge matching your loader and runtime and the server from [v1.5.0](https://github.com/OmaruKoma/UnityExplorerMCP/releases/tag/v1.5.0). Extract both DLLs together into the destination in Step 2 and restart the game. Extract `unity-explorer-mcp-server-1.5.0.zip` separately and run `npm ci --omit=dev` inside the extracted server folder. In Step 3, replace the entire `<REPO_PATH>/mcp-server` prefix with that folder’s absolute path. The optional Skill is in `skills/unity-explorer/`.
+
+## Step 1: Build from source
 
 ```powershell
 git clone https://github.com/OmaruKoma/UnityExplorerMCP.git
@@ -73,7 +77,7 @@ Confirm in `BepInEx/LogOutput.log`:
 MCP Bridge plugin loaded (Mono backend)
 ```
 
-MelonLoader is not covered in this phase; use a BepInEx setup.
+For MelonLoader, check `MelonLoader/Latest.log` for `MCP Bridge started on port`.
 
 ## Step 3: Configure an MCP client
 
@@ -95,6 +99,7 @@ Environment variables (all optional except where noted):
 | `UNITY_GAME_ROOT` | — | Game root for `unity_tail_log` auto-detection |
 | `UNITY_RESULT_BUDGET` | `120000` | Result budget before largest-array trimming |
 | `UNITY_BATCH_BUDGET` | `28000` | Budget for `unity_batch` |
+| `MCP_RUN_IN_BACKGROUND` | `true` | Keep the game updating when unfocused. Set to `0` in the game environment to preserve its original setting |
 | `MCP_BRIDGE_PORT` | `12345` | Preferred bridge port; walks forward when busy |
 | `MCP_PERMISSION_PRESET` | `full` | `read-only` disables write/invoke/execute/trace |
 | `MCP_ALLOW_WRITE` / `_INVOKE` / `_EXECUTE` / `_TRACE` | `true` | Per-capability gates |
@@ -105,16 +110,25 @@ Environment variables (all optional except where noted):
 In-game permissions can also live in `BepInEx/config/UnityExplorerMCP.cfg`; see the
 README configuration table for the full list.
 
+The 1.5 bridge enables Unity background execution by default, including with read-only permissions. Gameplay and CPU/GPU use may continue when switching windows. To opt out, add `run_in_background=false` to `BepInEx/config/UnityExplorerMCP.cfg` or `UserData/UnityExplorerMCP.cfg` for MelonLoader and restart the game. Use `unity_diagnostics` to compare `background_requested` with the player’s actual `run_in_background` setting.
+
 ## Step 4: Run
 
 1. Start the Unity game (BepInEx or MelonLoader, with the MCP Bridge loaded)
 2. Start your MCP client (it launches `mcp-server/dist/server.js` via stdio)
 3. In the agent, start with `unity_capabilities`, then explore
 
+## Optional Agent Skill
+
+For Codex, copy the complete [unity-explorer](skills/unity-explorer/SKILL.md) directory, including `references/`, into the target workspace at `.agents/skills/unity-explorer/`. Start a new session and ask `$unity-explorer` to confirm the running player's PID and backend. Keep the server and game bridge on the same version. Version 1.5.0 exposes 57 tools. Restart the MCP client after updating the server to refresh the tool list.
+
 ## Step 5: Verify
 
 ```powershell
-node test.js                    # live bridge tests (needs the game running)
+npm ci --prefix mcp-server      # install dependencies from the server lockfile
+npm test                        # build, catalog, local stub and observation tests
+npm run test:bridge             # offline bridge checks, requires .NET 10 SDK
+node test.js                    # live tests, invokes methods and writes to the game
 node test-tools.js              # MCP tool registration (no game needed)
 node verify.js                  # repo file integrity
 ```

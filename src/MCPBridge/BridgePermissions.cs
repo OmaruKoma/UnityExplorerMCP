@@ -12,7 +12,7 @@ namespace UnityExplorer.MCPBridge
         private static readonly string[] WriteMethods =
         {
             "set_field", "set_property", "set_static", "undo_write",
-            "set_label", "remove_label"
+            "set_label", "remove_label", "frame_camera", "restore_camera"
         };
 
         private static readonly string[] InvokeMethods = { "invoke_method", "invoke_static" };
@@ -21,77 +21,41 @@ namespace UnityExplorer.MCPBridge
             "start_method_trace", "stop_method_trace", "clear_method_trace"
         };
 
-        /// <summary>
-        /// Getter-shaped method names. A batch of material reads is all GetFloat/
-        /// GetColor/GetTexture/GetShaderKeywordCount calls; refusing them because
-        /// they travel through invoke_method costs one round-trip per property.
-        /// </summary>
-        private static readonly string[] ReadOnlyPrefixes =
+        // The same classification drives both permission checks and auditing.
+        // A method name cannot prove that arbitrary game code is side-effect free.
+        private static string Effect(string method, MCPRequest request)
         {
-            "get", "is", "has", "can", "find", "contains", "count", "peek",
-            "toarray", "tolist", "tostring", "lookup", "resolve", "query",
-            "read", "enumerate", "calculate", "compute", "check"
-        };
-
-        /// <summary>Names that are reads despite not matching a prefix.</summary>
-        private static readonly string[] ReadOnlyExact =
-        {
-            "length", "count", "name", "tostring", "clone", "equals"
-        };
-
-        public static bool IsReadOnlyMethod(string methodName)
-        {
-            if (string.IsNullOrEmpty(methodName)) return false;
-            string m = methodName.Trim().ToLowerInvariant();
-            if (Array.IndexOf(ReadOnlyExact, m) >= 0) return true;
-            foreach (string prefix in ReadOnlyPrefixes)
-                if (m.StartsWith(prefix, StringComparison.Ordinal)) return true;
-            return false;
-        }
-
-        public static bool IsAllowed(string method)
-        {
-            return Capability(method) == null;
-        }
-
-        /// <summary>Returns the denied capability name, or null when allowed.</summary>
-        public static string Capability(string method)
-        {
-            return Capability(method, null);
-        }
-
-        /// <summary>
-        /// Read-only invoke is a first-class case: in the read-only preset a
-        /// GetFloat/GetColor/GetTexture call stays allowed while a setter or a
-        /// Destroy is still refused.
-        /// </summary>
-        public static string Capability(string method, string invokedMethod)
-        {
-            string m = (method ?? "").ToLowerInvariant();
-            if (Array.IndexOf(WriteMethods, m) >= 0 && !BridgeConfig.AllowWrite) return "write";
-            if (Array.IndexOf(InvokeMethods, m) >= 0 && !BridgeConfig.AllowInvoke)
+            if (Array.IndexOf(WriteMethods, method) >= 0) return "write";
+            if (Array.IndexOf(InvokeMethods, method) >= 0) return "invoke";
+            if (method == "execute_csharp") return "execute";
+            if (Array.IndexOf(TraceMethods, method) >= 0) return "trace";
+            if (method == "capture_screenshot" && request != null &&
+                request.Params is System.Text.Json.JsonElement args)
             {
-                if (BridgeConfig.AllowInvokeReadOnly && IsReadOnlyMethod(invokedMethod)) return null;
-                return "invoke";
+                System.Text.Json.JsonElement path;
+                if (args.TryGetProperty("output_path", out path) &&
+                    path.ValueKind == System.Text.Json.JsonValueKind.String &&
+                    !string.IsNullOrEmpty(path.GetString())) return "write";
             }
-            if (m == "execute_csharp" && !BridgeConfig.AllowExecute) return "execute";
-            if (Array.IndexOf(TraceMethods, m) >= 0 && !BridgeConfig.AllowTrace) return "trace";
             return null;
         }
 
-        public static bool IsMutating(string method)
+        public static string Capability(string method, MCPRequest request)
         {
-            return IsMutating(method, null);
+            string effect = Effect(method, request);
+            switch (effect)
+            {
+                case "write": return BridgeConfig.AllowWrite ? null : effect;
+                case "invoke": return BridgeConfig.AllowInvoke ? null : effect;
+                case "execute": return BridgeConfig.AllowExecute ? null : effect;
+                case "trace": return BridgeConfig.AllowTrace ? null : effect;
+                default: return null;
+            }
         }
 
-        public static bool IsMutating(string method, string invokedMethod)
+        public static bool IsMutating(string method, MCPRequest request)
         {
-            string m = (method ?? "").ToLowerInvariant();
-            if (Array.IndexOf(WriteMethods, m) >= 0) return true;
-            if (Array.IndexOf(TraceMethods, m) >= 0) return true;
-            if (m == "execute_csharp") return true;
-            if (Array.IndexOf(InvokeMethods, m) >= 0) return !IsReadOnlyMethod(invokedMethod);
-            return false;
+            return Effect(method, request) != null;
         }
 
         public static Dictionary<string, object> DeniedData(string capability)
@@ -114,7 +78,7 @@ namespace UnityExplorer.MCPBridge
         private static readonly object Lock = new object();
         private static int _next;
 
-        public static void Record(string method, string target, bool ok, long elapsedMs, string summary)
+        public static void Record(string method, string target, bool ok, long elapsedMs, string summary, string requestId)
         {
             if (!BridgeConfig.AuditEnabled) return;
             lock (Lock)
@@ -123,6 +87,7 @@ namespace UnityExplorer.MCPBridge
                 Entries.Add(new Dictionary<string, object>
                 {
                     { "seq", _next },
+                    { "request_id", requestId },
                     { "at", DateTime.UtcNow.ToString("o") },
                     { "method", method },
                     { "target", target },

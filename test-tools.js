@@ -4,6 +4,7 @@ const path = require('path');
 // Start MCP Server (paths resolved from this script's location — no hardcoded dirs)
 const server = spawn('node', ['dist/server.js'], {
   cwd: path.join(__dirname, 'mcp-server'),
+  env: { ...process.env, UNITY_BRIDGE_URL: 'http://127.0.0.1:0' },
   stdio: ['pipe', 'pipe', 'pipe']
 });
 
@@ -62,7 +63,9 @@ function checkCatalog() {
     'unity_stop_method_trace', 'unity_clear_method_trace', 'unity_list_method_traces',
     'unity_get_method_trace', 'unity_build_call_graph', 'unity_capture_screenshot',
     'unity_activity_log', 'unity_execute_csharp', 'unity_tail_log',
-    'unity_dump_material', 'unity_render_object'
+    'unity_dump_material', 'unity_render_object', 'unity_frame_camera',
+    'unity_restore_camera', 'unity_diagnostics', 'unity_query', 'unity_wait_for', 'unity_watch',
+    'unity_start_watch', 'unity_get_watch', 'unity_stop_watch'
   ];
   const names = tools.map((t) => t.name);
   const missing = required.filter((n) => !names.includes(n));
@@ -70,7 +73,7 @@ function checkCatalog() {
   const writeFlaggedRead = tools
     .filter(
       (t) =>
-        (t.name === 'unity_set_field' || t.name === 'unity_execute_csharp') &&
+        ['unity_set_field', 'unity_execute_csharp', 'unity_frame_camera', 'unity_restore_camera'].includes(t.name) &&
         t.annotations.readOnlyHint !== false
     )
     .map((t) => t.name);

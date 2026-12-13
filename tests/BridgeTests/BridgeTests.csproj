@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/MCPBridge/RequestQueue.cs" />
+    <Compile Include="../../src/MCPBridge/BridgeConfig.cs" />
+    <Compile Include="../../src/MCPBridge/BridgePermissions.cs" />
+    <Compile Include="../../src/MCPBridge/DTO.cs" />
+    <Compile Include="../../src/MCPBridge/UndoStore.cs" />
+    <Compile Include="../../src/MCPBridge/Handle.cs" />
+    <Compile Include="../../src/MCPBridge/CameraFrames.cs" />
+    <Compile Include="../../src/MCPBridge/WatchJobs.cs" />
+    <Compile Include="../../src/MCPBridge/BackgroundExecution.cs" />
+  </ItemGroup>
+</Project>

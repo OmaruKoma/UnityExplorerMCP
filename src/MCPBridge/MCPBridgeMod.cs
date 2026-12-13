@@ -3,7 +3,7 @@ using System;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(UnityExplorer.MCPBridge.MCPBridgeMod), "UnityExplorer MCP Bridge", "1.3.1", "UnityExplorer")]
+[assembly: MelonInfo(typeof(UnityExplorer.MCPBridge.MCPBridgeMod), "UnityExplorer MCP Bridge", "1.5.0", "UnityExplorer")]
 [assembly: MelonGame(null, null)]
 
 namespace UnityExplorer.MCPBridge
@@ -16,6 +16,7 @@ namespace UnityExplorer.MCPBridge
 
         public override void OnInitializeMelon()
         {
+            BackgroundExecution.Apply(BridgeConfig.RunInBackground);
             LoggerInstance.Msg("MCP Bridge mod loaded");
         }
 
@@ -35,6 +36,7 @@ namespace UnityExplorer.MCPBridge
             }
             catch (Exception ex)
             {
+                BackgroundExecution.Restore();
                 _nextAttempt = Time.realtimeSinceStartup + 10f;
                 LoggerInstance.Error("MCP Bridge setup failed: " + ex);
             }

@@ -11,9 +11,10 @@ import { createServer as createHttpServer } from "node:http";
 import { tailLog } from "./logTail.js";
 import { BATCH_ALLOWED, TOOL_DEFS, TOOL_NAMES } from "./tools.js";
 import { renderResult, RESULT_BUDGET } from "./compaction.js";
+import { observe, resolveBatchHandle } from "./observation.js";
 import { BridgeManager } from "./bridge.js";
 
-const VERSION = "1.3.1";
+const VERSION = "1.5.0";
 const BATCH_BUDGET = positiveInt(process.env.UNITY_BATCH_BUDGET, 28_000);
 const MAX_TOOL_TEXT = positiveInt(process.env.UNITY_MCP_MAX_BYTES, 1_500_000);
 const connectors = new BridgeManager();
@@ -42,6 +43,24 @@ const BRIDGE_ROUTES: Record<
   string,
   (args: any) => { method: string; params: Record<string, unknown> }
 > = {
+  unity_query: (a) => ({ method: "query", params: {
+    name_contains: a?.name_contains, path_contains: a?.path_contains,
+    component_type: a?.component_type, include_inactive: a?.include_inactive ?? true,
+    limit: a?.limit ?? 25, cursor: a?.cursor,
+  } }),
+  unity_restore_camera: (a) => ({ method: "restore_camera", params: {
+    handle: a?.handle, instance_id: a?.instance_id, camera_name: a?.camera_name,
+  } }),
+  unity_start_watch: (a) => ({ method: "start_watch", params: {
+    handle: a?.handle, member: a?.member, interval_ms: a?.interval_ms, timeout_ms: a?.timeout_ms,
+  } }),
+  unity_get_watch: (a) => ({ method: "get_watch", params: {
+    watch_id: a?.watch_id, cursor: a?.cursor, limit: a?.limit,
+  } }),
+  unity_stop_watch: (a) => ({ method: "stop_watch", params: {
+    watch_id: a?.watch_id, cursor: a?.cursor, limit: a?.limit,
+  } }),
+  unity_diagnostics: () => ({ method: "diagnostics", params: {} }),
   unity_ping: () => ({ method: "ping", params: {} }),
   unity_scene_info: () => ({ method: "scene_info", params: {} }),
   unity_capabilities: () => ({ method: "capabilities", params: {} }),
@@ -365,6 +384,7 @@ const BRIDGE_ROUTES: Record<
       offset_x: a?.offset_x,
       offset_y: a?.offset_y,
       look_at: a?.look_at,
+      lock_camera: a?.lock_camera,
       restore: a?.restore,
       reverse: a?.reverse,
     },
@@ -377,7 +397,7 @@ async function bridgeCall(
 ): Promise<BridgeCall> {
   const envelope = await connectors.request(method, params);
   const failed =
-    envelope && typeof envelope === "object" && envelope.Success === false;
+    (envelope?.Success ?? envelope?.success) !== true;
   let text = renderResult(envelope, Math.min(RESULT_BUDGET, MAX_TOOL_TEXT));
   if (Buffer.byteLength(text, "utf8") > MAX_TOOL_TEXT) {
     text = text.slice(0, MAX_TOOL_TEXT);
@@ -412,7 +432,7 @@ async function ensureConnection(): Promise<ToolResult | null> {
   }
   if (!ok) {
     return bridgeError(
-      "Cannot connect to a Unity bridge. Start the game with the MCP bridge loaded, or call unity_list_bridges to see discovered targets."
+      "Cannot connect to a Unity bridge. Start the game with the MCP bridge loaded, or call unity_list_bridges to see discovered targets. If the game pauses in the background, bring it to the foreground and check unity_diagnostics."
     );
   }
   return null;
@@ -428,7 +448,7 @@ function stringifySummary(envelope: any, extra: Record<string, unknown> = {}) {
   return JSON.stringify(copy, null, 2);
 }
 
-async function runTool(name: string, args: any): Promise<ToolResult> {
+async function runTool(name: string, args: any, signal: AbortSignal): Promise<ToolResult> {
   // Local tools first: they must work with the game down.
   if (name === "unity_tail_log") {
     const logResult = await tailLog({
@@ -468,6 +488,14 @@ async function runTool(name: string, args: any): Promise<ToolResult> {
     return runBatch(args);
   }
 
+  if (name === "unity_watch" || name === "unity_wait_for") {
+    const offline = await ensureConnection();
+    if (offline) return offline;
+    const result = await observe(connectors, name, args, signal);
+    return { content: [{ type: "text", text: renderResult(result, Math.min(RESULT_BUDGET, MAX_TOOL_TEXT)) }],
+      ...(result.Success ? {} : { isError: true }) };
+  }
+
   if (!TOOL_NAMES.has(name)) return bridgeError(`Unknown tool: ${name}`);
   const route = BRIDGE_ROUTES[name];
   if (!route) return bridgeError(`Tool has no bridge route: ${name}`);
@@ -500,24 +528,6 @@ async function runTool(name: string, args: any): Promise<ToolResult> {
   };
 }
 
-/**
- * Getter-shaped names, mirroring BridgePermissions.IsReadOnlyMethod. Batch uses
- * this to decide whether an invoke_method call is a read or a mutation.
- */
-const READ_ONLY_EXACT = new Set(["length", "count", "name", "tostring", "clone", "equals"]);
-const READ_ONLY_PREFIXES = [
-  "get", "is", "has", "can", "find", "contains", "count", "peek",
-  "toarray", "tolist", "tostring", "lookup", "resolve", "query",
-  "read", "enumerate", "calculate", "compute", "check",
-];
-
-function isReadOnlyMethod(name: string): boolean {
-  const lower = name.trim().toLowerCase();
-  if (!lower) return false;
-  if (READ_ONLY_EXACT.has(lower)) return true;
-  return READ_ONLY_PREFIXES.some((prefix) => lower.startsWith(prefix));
-}
-
 async function runBatch(args: any): Promise<ToolResult> {
   const calls = Array.isArray(args?.calls) ? args.calls : [];
   if (calls.length === 0) return bridgeError("batch needs at least one call");
@@ -526,12 +536,12 @@ async function runBatch(args: any): Promise<ToolResult> {
   const offline = await ensureConnection();
   if (offline) return offline;
 
+  const selection = connectors.selectionRevision;
   const results: any[] = [];
   let used = 0;
   for (let i = 0; i < calls.length; i++) {
     const call = calls[i] ?? {};
     const tool = String(call.tool ?? "");
-    const invokeTarget = tool === "unity_invoke_method" ? String(call.arguments?.method ?? "") : "";
     if (!BATCH_ALLOWED.has(tool)) {
       results.push({
         tool,
@@ -543,21 +553,17 @@ async function runBatch(args: any): Promise<ToolResult> {
       });
       continue;
     }
-    if (tool === "unity_invoke_method" && !isReadOnlyMethod(invokeTarget)) {
-      // Reads like GetFloat/GetColor/GetTexture are batched; setters, Destroy
-      // and anything else get-free stay out, so a batch can never mutate.
-      results.push({
-        tool,
-        method: invokeTarget,
-        ok: false,
-        error: {
-          code: "BATCH_METHOD_NOT_READ_ONLY",
-          message:
-            `${invokeTarget || "(missing method)"} is not a getter-shaped name; ` +
-            "batch only allows Get*/Is*/Has*/Find*/ToArray* etc.",
-        },
-      });
-      continue;
+    if (connectors.selectionRevision !== selection)
+      return bridgeError("Bridge selection changed during batch. Discarding mixed results.");
+    let callArgs = call.arguments ?? {};
+    if (call.handle_from !== undefined) {
+      const handle = resolveBatchHandle(results, call.handle_from);
+      const schema = TOOL_DEFS.find((t) => t.name === tool)?.inputSchema.properties as Record<string, unknown>;
+      if (!handle || !schema?.handle || callArgs.handle !== undefined || callArgs.instance_id !== undefined) {
+        results.push({ tool, ok: false, error: { code: "INVALID_HANDLE_REFERENCE" } });
+        continue;
+      }
+      callArgs = { ...callArgs, handle };
     }
     if (used >= BATCH_BUDGET) {
       results.push({
@@ -576,15 +582,15 @@ async function runBatch(args: any): Promise<ToolResult> {
           lines: call.arguments?.lines ?? 100,
           keyword: call.arguments?.keyword,
         });
-        entry = { print: JSON.stringify(logResult, null, 2), result: logResult };
+        entry = { result: logResult };
       } catch (error: any) {
         entry = { error: { code: "TAIL_LOG_FAILED", message: error?.message } };
       }
     } else {
       const route = BRIDGE_ROUTES[tool];
-      const { method, params } = route(call.arguments ?? {});
+      const { method, params } = route(callArgs);
       const envelope = await connectors.request(method, params);
-      if (envelope?.Success === false) {
+      if ((envelope?.Success ?? envelope?.success) !== true) {
         entry = {
           error: {
             code: envelope?.Data?.code ?? "BRIDGE_ERROR",
@@ -597,8 +603,8 @@ async function runBatch(args: any): Promise<ToolResult> {
       }
     }
 
-    const serialized = JSON.stringify(entry);
-    if (used + serialized.length > BATCH_BUDGET) {
+    const bytes = Buffer.byteLength(JSON.stringify(entry), "utf8");
+    if (used + bytes > BATCH_BUDGET) {
       results.push({
         tool,
         ok: false,
@@ -606,7 +612,7 @@ async function runBatch(args: any): Promise<ToolResult> {
       });
       continue;
     }
-    used += serialized.length;
+    used += bytes;
     results.push(
       entry.error
         ? { tool, ok: false, error: entry.error }
@@ -634,9 +640,9 @@ function buildServer(): Server {
     tools: TOOL_DEFS,
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<any> => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<any> => {
     try {
-      return await runTool(request.params.name, request.params.arguments ?? {});
+      return await runTool(request.params.name, request.params.arguments ?? {}, extra.signal);
     } catch (error: any) {
       // Nothing may escape: the host would turn it into an opaque -32603.
       return {
@@ -662,12 +668,8 @@ function parseFlag(flag: string): string | undefined {
 }
 
 async function runStdio(): Promise<void> {
-  const connected = await connectors.ping().catch(() => false);
-  console.error(
-    connected
-      ? "Connected to a Unity bridge"
-      : "Warning: no Unity bridge yet; tools retry on call"
-  );
+  // tools/list, local logs and validation must not wait for game discovery.
+  // Select the current live player on the first actual bridge call.
   const server = buildServer();
   await server.connect(new StdioServerTransport());
   console.error(`Unity Explorer MCP ${VERSION} running on stdio`);
@@ -752,7 +754,7 @@ async function main(): Promise<void> {
 
 Environment:
   UNITY_BRIDGE_URL        explicit bridge URL (wins over discovery)
-  UNITY_BRIDGE_PID        select a discovered bridge by pid
+  UNITY_BRIDGE_PID        require a matching live PID
   UNITY_BRIDGE_TIMEOUT    bridge request timeout in ms (default 120000)
   UNITY_MCP_MAX_BYTES     hard cap on tool-result text
   UNITY_RESULT_BUDGET     model-facing result budget (default 120000)

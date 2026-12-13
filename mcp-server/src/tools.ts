@@ -68,6 +68,17 @@ const limit = {
   limit: { type: "number", description: "Max items per page" },
 };
 
+const sampling = {
+  interval_ms: { type: "integer", minimum: 250, maximum: 5000, default: 500 },
+  timeout_ms: { type: "integer", minimum: 250, maximum: 30000, default: 5000 },
+};
+
+const watchPage = schema({
+  watch_id: { type: "string", minLength: 1 },
+  cursor: { type: "integer", minimum: 0, default: 0, description: "Offset from the previous next_cursor. Reads never consume changes." },
+  limit: { type: "integer", minimum: 1, maximum: 8, default: 8 },
+}, ["watch_id"]);
+
 export const TOOL_DEFS: ToolDef[] = [
   // ---- session / discovery
   tool(
@@ -92,7 +103,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   tool(
     "unity_select_bridge",
-    "Select which discovered game bridge later calls target. Select by pid or port.",
+    "Select which discovered game bridge later calls target. Specify a pid or port.",
     schema(
       {
         pid: { type: "number", description: "Target process id" },
@@ -103,6 +114,25 @@ export const TOOL_DEFS: ToolDef[] = [
     "state"
   ),
 
+  tool("unity_diagnostics", "Show live process, session, permissions, focus, background execution, active watch IDs, queue, budgets and outstanding camera/undo state.", schema()),
+  tool("unity_query", "Find GameObjects by combined name and path substrings and exact component type. Returns paged GameObjects, not component handles.",
+    schema({
+      name_contains: { type: "string" }, path_contains: { type: "string" },
+      component_type: { type: "string" }, include_inactive: { type: "boolean", default: true },
+      ...limit, ...cursor,
+    })),
+  tool("unity_start_watch", "Start sampling a scalar instance field or readable property in the game and immediately return watch_id and initial value (bridge 1.5+). Prefer fields. Getters may run game logic. Short transitions can be missed. Stop after the experiment.",
+    schema({ ...handle, member: { type: "string", minLength: 1 },
+      interval_ms: { type: "integer", minimum: 100, maximum: 5000, default: 250 },
+      timeout_ms: { type: "integer", minimum: 1000, maximum: 300000, default: 60000, description: "Must exceed interval_ms." },
+    }, ["handle", "member"]), "state"),
+  tool("unity_get_watch", "Read status, samples and changes on the original bridge. Save next_cursor for polling. A completed watch may still have pages while next_cursor < total.", watchPage),
+  tool("unity_stop_watch", "Take a final sample and stop this watch. Results remain readable until evicted. Repeated stops are safe.", watchPage, "state", true),
+  tool("unity_watch", "Block until the sampling window ends. Use unity_start_watch to interleave other calls. Sample one scalar field or readable property on a session handle. Returns initial value and timestamped changes over a bounded window. Short transitions can be missed.",
+    schema({ ...handle, member: { type: "string" }, ...sampling }, ["handle", "member"])),
+  tool("unity_wait_for", "Wait for exactly one condition: active scene name, an active GameObject name substring, or a scalar member equal to a JSON value on a session handle.",
+    schema({ scene: { type: "string" }, name_contains: { type: "string" }, ...handle,
+      member: { type: "string" }, equals: { type: ["string", "number", "boolean", "null"] }, ...sampling })),
   // ---- scene and objects
   tool(
     "unity_find_gameobjects",
@@ -327,7 +357,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   tool(
     "unity_set_field",
-    "Write an instance field. The previous value is recorded for unity_undo_write. Stale handles fail fast.",
+    "Write an instance field. Check undo_recorded before using unity_undo_write. Stale handles fail fast.",
     schema(
       {
         ...instanceId,
@@ -355,7 +385,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   tool(
     "unity_set_property",
-    "Write an instance property. The previous value is recorded for unity_undo_write.",
+    "Write an instance property. Check undo_recorded before using unity_undo_write.",
     schema(
       {
         ...instanceId,
@@ -386,7 +416,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   tool(
     "unity_set_static",
-    "Write a static field or property. The previous value is recorded for unity_undo_write.",
+    "Write a static field or property. Check undo_recorded before using unity_undo_write.",
     schema(
       {
         type: { type: "string", description: "Full type name" },
@@ -474,7 +504,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   tool(
     "unity_batch",
-    "Run up to 10 read-only tool calls in one turn. Returns results in order; each is {ok, result} or {ok, error}.",
+    "Run up to 10 reads in order. handle_from injects a unique handle from an earlier result (zero-based index). No invokes, watches or waits.",
     schema(
       {
         calls: {
@@ -485,6 +515,7 @@ export const TOOL_DEFS: ToolDef[] = [
             properties: {
               tool: { type: "string" },
               arguments: { type: "object" },
+              handle_from: { type: "integer", minimum: 0, maximum: 8 },
             },
             required: ["tool"],
           },
@@ -534,7 +565,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   tool(
     "unity_undo_write",
-    "Revert the most recent scalar writes made through set_field/set_property/set_static.",
+    "Revert recorded scalar writes in the current session, newest first. Stops on failure. Check applied and results.",
     schema({
       steps: {
         type: "number",
@@ -737,9 +768,11 @@ export const TOOL_DEFS: ToolDef[] = [
       height: { type: "number", description: "Image height (default 512, max 2048)" },
     })
   ),
+  tool("unity_restore_camera", "Restore the original camera pose, clipping and drivers saved before the first framing. Use the returned camera_handle as handle.",
+    schema({ ...handle, ...instanceId, camera_name: { type: "string" } }), "write"),
   tool(
     "unity_frame_camera",
-    "Point a real game camera at a target object (front view, framed to its bounds). Moves the live camera, so the player view and subsequent screenshots change. Cinemachine-style drivers on the camera are paused first, otherwise they rewrite the transform in LateUpdate and the framing is lost within a frame; restore=true puts the camera back and re-enables them. Defaults to the main camera and leaves it in the new position.",
+    "Frame and lock a live camera in world space, pausing active Cinemachine drivers. Pass target_handle or target. Save camera_handle for unity_restore_camera. restore=true also restores the original pose without a target.",
     schema({
       target_handle: {
         type: "string",
@@ -750,7 +783,7 @@ export const TOOL_DEFS: ToolDef[] = [
         type: "string",
         description: 'Camera to drive: a GameObject name, or "main" (default: main, else any)',
       },
-      ...handle,
+      ...handle, ...instanceId,
       distance_scale: {
         type: "number",
         description: "Multiplier on the framing distance (default 1.15; raise to pull back)",
@@ -758,15 +791,19 @@ export const TOOL_DEFS: ToolDef[] = [
       offset_x: { type: "number", description: "Sideways offset in target radii" },
       offset_y: { type: "number", description: "Vertical offset in target radii" },
       look_at: { type: "boolean", description: "Aim at the target centre (default true)" },
+      lock_camera: {
+        type: "boolean", default: true,
+        description: "Hold world pose, FOV and clipping across frames (bridge 1.4.1+). False allows drift. Restore afterward in either mode.",
+      },
       reverse: {
         type: "boolean",
         description: "Frame from the opposite side (use when the default view shows the target's back)",
       },
       restore: {
         type: "boolean",
-        description: "Restore the camera transform immediately after framing (default false)",
+        description: "Restore the original view instead of framing",
       },
-    }, ["target_handle"]),
+    }),
     "exec"
   ),
 ];
@@ -777,7 +814,7 @@ export const TOOL_NAMES = new Set(TOOL_DEFS.map((t) => t.name));
 export const BATCH_ALLOWED = new Set(
   TOOL_DEFS.filter(
     (t) =>
-      (t.annotations.readOnlyHint || t.name === "unity_invoke_method") &&
+      t.annotations.readOnlyHint && t.name !== "unity_watch" && t.name !== "unity_wait_for" &&
       t.name !== "unity_batch" &&
       t.name !== "unity_capture_screenshot" &&
       t.name !== "unity_render_object" &&

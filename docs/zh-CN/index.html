@@ -80,32 +80,38 @@ unity_tail_log              { "lines": 50 }                      → 查看后�
     </div>
   </div></section>
   <section id="install"><div class="wrap">
-    <h2>安装</h2><p class="sub">需要安装 BepInEx 的 Unity 游戏；Server 需要 Node.js 18+。只有自行编译桥接 DLL 时才需要 .NET SDK。</p>
+    <h2>安装</h2><p class="sub">需要安装 BepInEx 或 MelonLoader 的 Unity 游戏；Server 需要 Node.js 20+。只有自行编译桥接 DLL 时才需要 .NET SDK。</p>
     <div class="grid">
-      <div class="item"><h3>1. 安装游戏内桥接插件</h3><p>从 <a href="https://github.com/OmaruKoma/UnityExplorerMCP/releases">Releases</a> 下载与加载器匹配的压缩包，解压到 <code>&lt;GAME_ROOT&gt;/BepInEx/plugins/</code>。桥接 DLL 和 <code>mcs.dll</code> 必须放在同一目录。</p></div>
-      <div class="item"><h3>2. 启动 MCP Server</h3><p>下载 Server 源码或克隆仓库，在 <code>mcp-server</code> 目录安装依赖并运行：</p><pre>npm ci
-npm run build
+      <div class="item"><h3>1. 安装游戏内桥接插件</h3><p>从 <a href="https://github.com/OmaruKoma/UnityExplorerMCP/releases">Releases</a> 下载与加载器匹配的压缩包，解压到 <code>&lt;GAME_ROOT&gt;/BepInEx/plugins/</code>，使用 MelonLoader 时解压到游戏的 <code>Mods/</code>。桥接 DLL 和 <code>mcs.dll</code> 必须放在同一目录。</p></div>
+      <div class="item"><h3>2. 启动 MCP Server</h3><p>解压 <code>unity-explorer-mcp-server-1.5.0.zip</code>，在解压目录安装依赖并运行。</p><pre>npm ci --omit=dev
 node dist/server.js</pre></div>
       <div class="item"><h3>3. 配置 MCP 客户端</h3><p>将客户端配置中的命令指向 Server 的 <code>dist/server.js</code>，并设置桥接地址：</p><pre>"UNITY_BRIDGE_URL":
   "http://127.0.0.1:12345"</pre></div>
       <div class="item"><h3>4. 验证连接</h3><p>让 Agent 调用 <code>unity_capabilities</code>。收到后端、会话和工具信息，就说明桥接、Server 与客户端已连通。</p></div>
     </div>
-    <p class="sub">支持的桥接包：IL2CPP / BepInEx 6、Mono / BepInEx 6、Mono / BepInEx 5。详细步骤和 Claude Desktop、Cursor、OpenCode 配置示例见<a href="https://github.com/OmaruKoma/UnityExplorerMCP/blob/master/README.zh-CN.md">中文 README</a>。</p>
+    <p class="sub">支持的桥接包：IL2CPP / BepInEx 6、Mono / BepInEx 6、Mono / BepInEx 5、MelonLoader 的 Mono 和 IL2CPP 版本。详细步骤和 Claude Desktop、Cursor、OpenCode 配置示例见<a href="https://github.com/OmaruKoma/UnityExplorerMCP/blob/master/README.zh-CN.md">中文 README</a>。</p>
   </div></section>
   <section id="tools"><div class="wrap">
-    <h2>24 个 MCP 工具</h2><p class="sub">每次会话先调用 <code>unity_capabilities</code>，获取当前游戏后端、会话、可用工具和限额。</p>
+    <h2>57 个 MCP 工具（v1.5.0）</h2><p class="sub">每次会话先调用 <code>unity_capabilities</code>，获取当前游戏后端、会话、可用工具和限额。</p>
     <table><thead><tr><th>类别</th><th>工具</th></tr></thead><tbody>
       <tr><td>发现</td><td><code>unity_capabilities</code> · <code>unity_ping</code> · <code>unity_scene_info</code> · <code>unity_list_assemblies</code></td></tr>
       <tr><td>场景与对象</td><td><code>unity_hierarchy</code> · <code>unity_find_gameobjects</code> · <code>unity_get_gameobject</code> · <code>unity_get_components</code> · <code>unity_resolve_path</code></td></tr>
       <tr><td>类型与反射</td><td><code>unity_inspect</code> · <code>unity_inspect_type</code> · <code>unity_search_members</code> · <code>unity_find_objects_of_type</code></td></tr>
       <tr><td>取值与调用</td><td><code>unity_get_field</code> · <code>unity_set_field</code> · <code>unity_get_property</code> · <code>unity_set_property</code> · <code>unity_get_static</code> · <code>unity_set_static</code> · <code>unity_invoke_method</code> · <code>unity_invoke_static</code></td></tr>
       <tr><td>运行时</td><td><code>unity_execute_csharp</code> · <code>unity_list_hooks</code> · <code>unity_tail_log</code></td></tr>
+      <tr><td>选择与诊断</td><td><code>unity_list_bridges</code> · <code>unity_select_bridge</code> · <code>unity_diagnostics</code> · <code>unity_activity_log</code></td></tr>
+      <tr><td>查询与观察</td><td><code>unity_query</code> · <code>unity_search_values</code> · <code>unity_start_instance_scan</code> · <code>unity_get_instance_scan</code> · <code>unity_start_watch</code> · <code>unity_get_watch</code> · <code>unity_stop_watch</code> · <code>unity_watch</code> · <code>unity_wait_for</code></td></tr>
+      <tr><td>数组与批处理</td><td><code>unity_read_array</code> · <code>unity_decode_byte_array</code> · <code>unity_batch</code></td></tr>
+      <tr><td>快照与恢复</td><td><code>unity_snapshot_object</code> · <code>unity_diff_snapshot</code> · <code>unity_undo_write</code></td></tr>
+      <tr><td>标签</td><td><code>unity_set_label</code> · <code>unity_list_labels</code> · <code>unity_remove_label</code></td></tr>
+      <tr><td>方法追踪</td><td><code>unity_start_method_trace</code> · <code>unity_stop_method_trace</code> · <code>unity_clear_method_trace</code> · <code>unity_list_method_traces</code> · <code>unity_get_method_trace</code> · <code>unity_build_call_graph</code></td></tr>
+      <tr><td>视觉检查</td><td><code>unity_dump_material</code> · <code>unity_render_object</code> · <code>unity_capture_screenshot</code> · <code>unity_frame_camera</code> · <code>unity_restore_camera</code></td></tr>
     </tbody></table>
   </div></section>
   <section id="compat"><div class="wrap">
     <h2>兼容性</h2><p class="sub">真实运行验证状态会如实报告；BepInEx 6 Mono 尚未进行游戏内实测。</p>
     <table><thead><tr><th>后端</th><th>状态</th><th>说明</th></tr></thead><tbody>
-      <tr><td>IL2CPP · BepInEx 6</td><td class="ok">已实测</td><td>Unity 2022.3，24 个工具</td></tr>
+      <tr><td>IL2CPP · BepInEx 6</td><td class="ok">已实测</td><td>Unity 2022.3，早期版本的 24 个工具</td></tr>
       <tr><td>Mono · BepInEx 5</td><td class="ok">已实测</td><td>Unity 2019.4，BepInEx 5.4</td></tr>
       <tr><td>Mono · BepInEx 6</td><td class="partial">仅编译验证</td><td>源码一致，尚无游戏内运行测试</td></tr>
     </tbody></table>
