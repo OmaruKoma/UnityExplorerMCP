@@ -4,7 +4,7 @@
 遍历场景、探索类型系统、读写字段与属性、调用方法、在进程内执行 C#、跟踪 BepInEx 日志——全部走 Model Context Protocol。
 
 [![Release](https://img.shields.io/github/v/release/OmaruKoma/UnityExplorerMCP?color=2ea043&label=release)](https://github.com/OmaruKoma/UnityExplorerMCP/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-3da639.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-3da639.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](#环境要求)
 [![Runtimes](https://img.shields.io/badge/runtime-IL2CPP%20%7C%20Mono-8250df)](#支持的-runtime)
 [![MCP](https://img.shields.io/badge/MCP-stdio-6f42c1)](https://modelcontextprotocol.io)
@@ -637,4 +637,4 @@ node verify.js                   # 仓库完整性
 
 ## License
 
-[MIT](LICENSE)
+本项目采用 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE) 源码可见许可。第 2 条排除了 Anthropic 及该条定义的其他主体。再分发时须保留许可声明及排除条款。第三方组件沿用各自的许可证。

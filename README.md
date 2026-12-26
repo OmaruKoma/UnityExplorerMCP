@@ -5,7 +5,7 @@
 UnityExplorerMCP connects MCP-compatible AI clients to live Unity game processes through BepInEx or MelonLoader. It supports both IL2CPP and Mono, and is designed for runtime inspection, mod debugging, and live experimentation without requiring the Unity Editor or game project files.
 
 [![Release](https://img.shields.io/github/v/release/OmaruKoma/UnityExplorerMCP?color=2ea043&label=release)](https://github.com/OmaruKoma/UnityExplorerMCP/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-3da639.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-3da639.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](#requirements)
 [![Runtimes](https://img.shields.io/badge/runtime-IL2CPP%20%7C%20Mono-8250df)](#supported-runtimes)
 [![MCP](https://img.shields.io/badge/MCP-stdio-6f42c1)](https://modelcontextprotocol.io)
@@ -662,4 +662,4 @@ This project stands on the Unity runtime-inspection work that came before it.
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE) is a source-available license. Section 2 excludes Anthropic and the other parties defined there. Redistributors must retain the notices and pass on the exclusion. Third-party components retain their own licenses.

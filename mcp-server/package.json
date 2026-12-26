@@ -4,7 +4,7 @@
   "description": "MCP server bridging AI agents to a running Unity game via UnityExplorerMCP",
   "main": "dist/server.js",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/OmaruKoma/UnityExplorerMCP.git",
